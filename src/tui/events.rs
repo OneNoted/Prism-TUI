@@ -64,6 +64,11 @@ impl EventStream {
         Self { rx, _tx: tx }
     }
 
+    /// Discard everything queued so far (stale ticks and keypresses, e.g. after "hide").
+    pub fn drain(&mut self) {
+        while self.rx.try_recv().is_ok() {}
+    }
+
     pub async fn next(&mut self) -> Option<Event> {
         self.rx.recv().await
     }

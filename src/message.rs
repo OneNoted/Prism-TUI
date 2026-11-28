@@ -13,6 +13,13 @@ pub enum Message {
     SelectInstance(usize),
     LaunchInstance,
     KillInstance,
+    CycleLaunchBehavior,
+    RenameInstance,
+    CopyInstance,
+    MoveInstanceGroup,
+    DeleteInstance,
+    ConfirmDeleteInstance,
+    ConfirmQuit,
     OpenInstanceFolder,
     OpenInstanceDetails,
 

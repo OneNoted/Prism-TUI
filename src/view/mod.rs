@@ -111,10 +111,20 @@ fn render_input_dialog(app: &mut App, frame: &mut Frame, area: Rect) {
         InputMode::EditServerName => ("Edit Server", "Server name:"),
         InputMode::EditServerAddress => ("Edit Server", "Server address:"),
         InputMode::ConfirmDelete => ("Confirm Delete", "Delete this server? (y/n)"),
+        InputMode::RenameInstance => ("Rename Instance", "New name:"),
+        InputMode::CopyInstance => ("Copy Instance", "Name for the copy:"),
+        InputMode::SetInstanceGroup => ("Change Group", "Group (empty = none):"),
+        InputMode::ConfirmDeleteInstance => {
+            ("Delete Instance", "Permanently delete this instance? (y/n)")
+        }
+        InputMode::ConfirmQuit => ("Quit", "A game is still running. Quit TUI only? (y/n)"),
         InputMode::Normal | InputMode::Search | InputMode::LogSearch => return,
     };
 
-    let content = if app.input_mode == InputMode::ConfirmDelete {
+    let content = if matches!(
+        app.input_mode,
+        InputMode::ConfirmDelete | InputMode::ConfirmQuit | InputMode::ConfirmDeleteInstance
+    ) {
         prompt.to_string()
     } else {
         format!("{} {}_", prompt, app.input_buffer)
