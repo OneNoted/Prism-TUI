@@ -73,6 +73,11 @@ The application automatically detects your PrismLauncher data directory.
 | `s` | Open server list |
 | `a` | Select account |
 | `o` | Open instance folder |
+| `e` | Instance settings (Java path, memory, JVM args, commands, window) |
+| `r` | Rename instance |
+| `c` | Copy instance |
+| `m` | Move instance to a group (empty name removes it from groups) |
+| `d` | Delete instance (asks for confirmation) |
 | `/` | Search instances |
 
 #### Servers Screen
@@ -136,11 +141,15 @@ default_sort = "Last Played"
 sort_ascending = true
 data_dir = "~/Games/PrismLauncher"          # optional, overrides auto-detection
 instances_dir = "/mnt/ssd/mc-instances"     # optional, overrides instances path
+launch_behavior = "keep"                    # "keep", "hide" (suspend TUI while the game runs) or "close"
+prismlauncher_command = "flatpak run org.prismlauncher.PrismLauncher"  # optional
 ```
 
 Sort and sort-direction preferences are saved automatically. Both `data_dir` and `instances_dir` support `~` tilde expansion.
 
 - `data_dir` overrides the root PrismLauncher directory (affects accounts, logs, launcher config, and instances).
+- `launch_behavior` mirrors Prism's launcher visibility: `keep` stays open, `hide` hands the terminal back until the game exits, `close` quits after launching. Press `B` on the instances screen to cycle it. Quitting while a game runs asks for confirmation and never kills the game.
+- `prismlauncher_command` overrides the launcher command; by default `prismlauncher` is tried, then the Flatpak.
 - `instances_dir` overrides only the instances path, useful when instances live on a separate drive or non-standard location. When unset, defaults to `<data_dir>/instances`.
 
 ## Architecture

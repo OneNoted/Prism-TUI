@@ -73,7 +73,10 @@ impl Instance {
                 .load(&config_path)
                 .map_err(|e| PrismError::Config(e.to_string()))?;
 
-            let name = config.get("General", "name").unwrap_or_else(|| id.clone());
+            let name = config
+                .get("General", "name")
+                .map(|n| crate::actions::instance_ops::decode_ini_value(&n))
+                .unwrap_or_else(|| id.clone());
 
             let total_time_played = config
                 .get("General", "totalTimePlayed")
@@ -89,7 +92,9 @@ impl Instance {
                 .map(|s| s == "true")
                 .unwrap_or(false);
 
-            let join_address = config.get("General", "JoinServerOnLaunchAddress");
+            let join_address = config
+                .get("General", "JoinServerOnLaunchAddress")
+                .map(|a| crate::actions::instance_ops::decode_ini_value(&a));
 
             let server_join = join_address.map(|address| ServerJoin {
                 enabled: join_enabled,
@@ -210,24 +215,14 @@ impl Instance {
     }
 
     pub fn set_server_join(&mut self, enabled: bool, address: Option<String>) -> Result<()> {
-        let config_path = self.path.join("instance.cfg");
-        let mut config = Ini::new();
-
-        if config_path.exists() {
-            config
-                .load(&config_path)
-                .map_err(|e| PrismError::Config(e.to_string()))?;
-        }
-
-        config.set("General", "JoinServerOnLaunch", Some(enabled.to_string()));
-
+        // Edit the file line by line: a parse/serialize round trip would lowercase
+        // every key in instance.cfg, which PrismLauncher treats as case-sensitive.
+        let enabled_str = enabled.to_string();
+        let mut pairs = vec![("JoinServerOnLaunch", enabled_str.as_str())];
         if let Some(addr) = &address {
-            config.set("General", "JoinServerOnLaunchAddress", Some(addr.clone()));
+            pairs.push(("JoinServerOnLaunchAddress", addr.as_str()));
         }
-
-        config
-            .write(&config_path)
-            .map_err(|e| PrismError::Config(e.to_string()))?;
+        crate::actions::instance_ops::update_instance_cfg(&self.path, &pairs)?;
 
         self.server_join = address.map(|addr| ServerJoin {
             enabled,

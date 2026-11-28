@@ -1,4 +1,6 @@
-use crate::data::{Account, AppConfig, Instance, LogEntry, PrismConfig, Server};
+use crate::data::{
+    Account, AppConfig, Instance, LogEntry, PrismConfig, Server, load_groups, load_instances,
+};
 use crate::error::Result;
 use crate::message::Message;
 use ratatui::layout::Rect;
@@ -9,6 +11,10 @@ use std::time::Instant;
 pub struct RunningInstance {
     pub pid: Option<sysinfo::Pid>,
     pub launched_at: Instant,
+    /// Launcher process handle (kept so we can still kill before the Java PID is found).
+    pub child: Option<std::process::Child>,
+    /// The user asked to kill it; the entry stays until the process is really gone.
+    pub kill_requested: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +34,7 @@ pub enum Screen {
     Servers,
     Logs,
     InstanceDetails,
+    InstanceSettings,
     Help,
 }
 
@@ -66,6 +73,12 @@ pub enum InputMode {
     EditServerName,
     EditServerAddress,
     ConfirmDelete,
+    ConfirmQuit,
+    RenameInstance,
+    CopyInstance,
+    SetInstanceGroup,
+    ConfirmDeleteInstance,
+    EditSetting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +146,7 @@ pub struct App {
 
     // Data
     pub data_dir: PathBuf,
+    pub instances_dir: PathBuf,
     pub instances: Vec<Instance>,
     pub grouped_instances: Vec<GroupedInstances>,
     pub accounts: Vec<Account>,
@@ -200,11 +214,19 @@ pub struct App {
     pub running_instances: HashMap<String, RunningInstance>,
     pub last_process_scan: Instant,
     pub system: sysinfo::System,
+    /// Set when launching in "hide" mode: the main loop suspends the TUI until
+    /// the launched instance exits.
+    pub hide_request: Option<String>,
+    /// Raw `[General]` values of the instance whose settings are open.
+    pub settings_values: HashMap<String, String>,
+    pub selected_setting: usize,
+    /// First visible display line of the settings list (kept between frames).
+    pub settings_offset: usize,
 }
 
 impl App {
     pub fn new(config: PrismConfig, app_config: AppConfig) -> Result<Self> {
-        use crate::data::{load_accounts, load_groups, load_instances};
+        use crate::data::load_accounts;
 
         let instances_dir = config.instances_dir();
         let groups = load_groups(&instances_dir)?;
@@ -222,6 +244,7 @@ impl App {
             previous_screen: None,
             input_mode: InputMode::Normal,
             data_dir: config.data_dir,
+            instances_dir,
             instances,
             grouped_instances: Vec::new(),
             accounts,
@@ -251,6 +274,10 @@ impl App {
             log_search_current: 0,
             log_level_filter: HashSet::new(),
             app_config,
+            hide_request: None,
+            settings_values: HashMap::new(),
+            selected_setting: 0,
+            settings_offset: 0,
             help_scroll_offset: 0,
             selected_group_index: 0,
             click_regions: Vec::new(),
@@ -493,6 +520,60 @@ impl App {
         // Rebuild filtered indices
         let instance_count = self.visible_instance_count();
         self.filtered_instance_indices = (0..instance_count).collect();
+    }
+
+    /// Re-read instances and groups from disk, keeping `select_id` (if any) selected.
+    pub fn reload_instances(&mut self, select_id: Option<&str>) -> Result<()> {
+        let groups = load_groups(&self.instances_dir)?;
+        self.instances = load_instances(&self.instances_dir, &groups)?;
+        self.sort_and_group_instances();
+
+        let target = select_id.and_then(|id| self.visual_index_of(id));
+        self.selected_instance_index = target.unwrap_or(0);
+        let max = self.visible_instance_count().saturating_sub(1);
+        self.selected_instance_index = self.selected_instance_index.min(max);
+        self.selected_group_index = self.group_index_for_instance(self.selected_instance_index);
+        self.search_query.clear();
+        self.filtered_instance_indices = (0..self.visible_instance_count()).collect();
+        Ok(())
+    }
+
+    /// Load the selected instance's `instance.cfg` values for the settings screen.
+    /// Returns false (and sets an error) if there is no readable instance.
+    pub fn load_instance_settings(&mut self) -> bool {
+        let Some(instance) = self.selected_instance() else {
+            return false;
+        };
+        let path = instance.path.join("instance.cfg");
+        match std::fs::read_to_string(&path) {
+            Ok(content) => {
+                self.settings_values =
+                    crate::actions::instance_ops::read_cfg_values(&content, "General");
+                true
+            }
+            Err(e) => {
+                self.set_error(format!("Failed to read instance.cfg: {}", e));
+                false
+            }
+        }
+    }
+
+    /// Visual (non-collapsed) index of an instance, if it is currently visible.
+    fn visual_index_of(&self, id: &str) -> Option<usize> {
+        let mut visual = 0;
+        for group in &self.grouped_instances {
+            let key = group.group_name.as_deref().unwrap_or("Ungrouped");
+            if self.collapsed_groups.contains(key) {
+                continue;
+            }
+            for instance in &group.instances {
+                if instance.id == id {
+                    return Some(visual);
+                }
+                visual += 1;
+            }
+        }
+        None
     }
 
     pub fn update_log_search(&mut self) {

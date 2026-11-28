@@ -1,6 +1,7 @@
-use crate::actions::{launch_instance, open_folder, open_in_editor};
+use crate::actions::{instance_ops, launch_instance, open_folder, open_in_editor};
 use crate::app::{App, ClickAction, InputMode, LogLevel, LogSource, RunningInstance, Screen};
-use crate::data::{Instance, Server, load_log_content, load_log_entries};
+use crate::data::settings::{SETTINGS, SettingDef, SettingKind, parse_number};
+use crate::data::{Instance, LaunchBehavior, Server, load_log_content, load_log_entries};
 use crate::message::Message;
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 use std::collections::HashMap;
@@ -50,42 +51,114 @@ pub fn update(app: &mut App, msg: Message) {
         Message::LaunchInstance => {
             if let Some(instance) = app.selected_instance() {
                 let instance_id = instance.id.clone();
-                if app.is_instance_running(&instance_id) {
-                    app.set_error("Instance is already running".into());
-                    return;
-                }
                 let server = instance
                     .server_join
                     .as_ref()
                     .filter(|sj| sj.enabled)
                     .map(|sj| sj.address.clone());
-                let account = app.active_account.as_ref().map(|a| a.username.clone());
+                start_launch(app, instance_id, server);
+            }
+        }
 
-                if let Err(e) = launch_instance(&instance_id, account.as_deref(), server.as_deref())
-                {
-                    app.set_error(format!("Launch failed: {}", e));
+        Message::OpenInstanceSettings => {
+            if app.load_instance_settings() {
+                app.previous_screen = Some(app.screen);
+                app.screen = Screen::InstanceSettings;
+            }
+        }
+
+        Message::SelectSetting(idx) => {
+            if idx < SETTINGS.len() {
+                app.selected_setting = idx;
+            }
+        }
+
+        Message::ActivateSetting => activate_setting(app),
+
+        Message::RenameInstance => {
+            if let Some(instance) = app.selected_instance() {
+                app.input_buffer = instance.name.clone();
+                app.input_mode = InputMode::RenameInstance;
+            }
+        }
+
+        Message::CopyInstance => {
+            if let Some(instance) = app.selected_instance() {
+                if app.is_instance_running(&instance.id) {
+                    app.set_error("Stop the instance before copying it".into());
                 } else {
-                    app.running_instances.insert(
-                        instance_id,
-                        RunningInstance {
-                            pid: None,
-                            launched_at: Instant::now(),
-                        },
-                    );
+                    app.input_buffer = format!("{} (copy)", instance.name);
+                    app.input_mode = InputMode::CopyInstance;
                 }
             }
+        }
+
+        Message::MoveInstanceGroup => {
+            if let Some(instance) = app.selected_instance() {
+                app.input_buffer = instance.group.clone().unwrap_or_default();
+                app.input_mode = InputMode::SetInstanceGroup;
+            }
+        }
+
+        Message::DeleteInstance => {
+            if let Some(instance) = app.selected_instance() {
+                if app.is_instance_running(&instance.id) {
+                    app.set_error("Stop the instance before deleting it".into());
+                } else {
+                    app.input_mode = InputMode::ConfirmDeleteInstance;
+                }
+            }
+        }
+
+        Message::ConfirmDeleteInstance => {
+            app.input_mode = InputMode::Normal;
+            if let Some(instance) = app.selected_instance().cloned() {
+                let result = instance_ops::delete_instance(&app.instances_dir, &instance)
+                    .and_then(|_| app.reload_instances(None));
+                match result {
+                    Ok(()) => app.set_error(format!("Deleted \"{}\"", instance.name)),
+                    Err(e) => app.set_error(format!("Delete failed: {}", e)),
+                }
+            }
+        }
+
+        Message::CycleLaunchBehavior => {
+            app.app_config.launch_behavior = app.app_config.launch_behavior.next();
+            app.save_config();
+            app.set_error(format!(
+                "Launch behavior: {}",
+                app.app_config.launch_behavior.label()
+            ));
+        }
+
+        Message::ConfirmQuit => {
+            app.input_mode = InputMode::Normal;
+            app.running = false;
         }
 
         Message::KillInstance => {
             if let Some(instance) = app.selected_instance() {
                 let id = instance.id.clone();
-                if let Some(running) = app.running_instances.remove(&id)
-                    && let Some(pid) = running.pid
-                    && let Some(process) = app.system.process(pid)
-                {
-                    let killed = process.kill_with(sysinfo::Signal::Term).unwrap_or(false);
-                    if !killed {
-                        process.kill();
+                // The entry is kept until the process has really exited (polling
+                // removes it), so copy/delete/settings stay blocked during shutdown.
+                if let Some(running) = app.running_instances.get_mut(&id) {
+                    let second_press = running.kill_requested;
+                    running.kill_requested = true;
+                    if let Some(pid) = running.pid {
+                        if let Some(process) = app.system.process(pid) {
+                            // Ask nicely first; a second press force-kills.
+                            let termed = !second_press
+                                && process.kill_with(sysinfo::Signal::Term).unwrap_or(false);
+                            if !termed {
+                                process.kill();
+                            }
+                        }
+                    } else if let Some(child) = running.child.as_mut() {
+                        // Java not detected yet: stop the launcher process instead.
+                        let _ = child.kill();
+                    } else {
+                        // Nothing we can signal and nothing to wait for.
+                        app.running_instances.remove(&id);
                     }
                 }
             }
@@ -186,26 +259,8 @@ pub fn update(app: &mut App, msg: Message) {
             if let (Some(instance), Some(server)) = (app.selected_instance(), app.selected_server())
             {
                 let instance_id = instance.id.clone();
-                if app.is_instance_running(&instance_id) {
-                    app.set_error("Instance is already running".into());
-                    return;
-                }
                 let server_addr = server.ip.clone();
-                let account = app.active_account.as_ref().map(|a| a.username.clone());
-
-                if let Err(e) =
-                    launch_instance(&instance_id, account.as_deref(), Some(&server_addr))
-                {
-                    app.set_error(format!("Launch failed: {}", e));
-                } else {
-                    app.running_instances.insert(
-                        instance_id,
-                        RunningInstance {
-                            pid: None,
-                            launched_at: Instant::now(),
-                        },
-                    );
-                }
+                start_launch(app, instance_id, Some(server_addr));
             }
         }
 
@@ -271,6 +326,10 @@ pub fn update(app: &mut App, msg: Message) {
                     app.input_buffer.clear();
                     app.input_mode = InputMode::Normal;
                 }
+            }
+            InputMode::EditSetting => confirm_setting_input(app),
+            InputMode::RenameInstance | InputMode::CopyInstance | InputMode::SetInstanceGroup => {
+                confirm_instance_input(app);
             }
             _ => {}
         },
@@ -540,7 +599,12 @@ pub fn update(app: &mut App, msg: Message) {
         }
 
         Message::Quit => {
-            app.running = false;
+            if app.running_instances.is_empty() {
+                app.running = false;
+            } else {
+                // The game keeps running after the TUI exits; make that explicit.
+                app.input_mode = InputMode::ConfirmQuit;
+            }
         }
     }
 }
@@ -572,6 +636,22 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
                 }
                 _ => {}
             },
+            InputMode::ConfirmDeleteInstance => match code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    update(app, Message::ConfirmDeleteInstance);
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    update(app, Message::InputCancel);
+                }
+                _ => {}
+            },
+            InputMode::ConfirmQuit => match code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => update(app, Message::ConfirmQuit),
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    update(app, Message::InputCancel);
+                }
+                _ => {}
+            },
             _ => match code {
                 KeyCode::Char(c) => update(app, Message::InputChar(c)),
                 KeyCode::Backspace => update(app, Message::InputBackspace),
@@ -590,6 +670,7 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         Screen::Servers => handle_servers_key(app, code),
         Screen::Logs => handle_logs_key(app, code),
         Screen::InstanceDetails => handle_details_key(app, code),
+        Screen::InstanceSettings => handle_settings_key(app, code),
         Screen::Help => handle_help_key(app, code),
     }
 }
@@ -650,6 +731,12 @@ fn handle_mouse(app: &mut App, mouse: crossterm::event::MouseEvent) {
                         update(app, Message::SelectServer(idx));
                         if is_double_click {
                             update(app, Message::LaunchWithServer);
+                        }
+                    }
+                    Screen::InstanceSettings => {
+                        update(app, Message::SelectSetting(idx));
+                        if is_double_click {
+                            update(app, Message::ActivateSetting);
                         }
                     }
                     _ => {}
@@ -904,6 +991,14 @@ fn handle_instances_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Char('x') => {
             update(app, Message::KillInstance);
         }
+        KeyCode::Char('e') => update(app, Message::OpenInstanceSettings),
+        KeyCode::Char('r') => update(app, Message::RenameInstance),
+        KeyCode::Char('c') => update(app, Message::CopyInstance),
+        KeyCode::Char('m') => update(app, Message::MoveInstanceGroup),
+        KeyCode::Char('d') => update(app, Message::DeleteInstance),
+        KeyCode::Char('B') => {
+            update(app, Message::CycleLaunchBehavior);
+        }
         KeyCode::Char('L') => {
             update(app, Message::OpenInstanceLogs);
         }
@@ -1051,6 +1146,31 @@ fn handle_details_key(app: &mut App, code: KeyCode) {
     }
 }
 
+fn handle_settings_key(app: &mut App, code: KeyCode) {
+    match code {
+        KeyCode::Char('j') | KeyCode::Down => {
+            let next = (app.selected_setting + 1).min(SETTINGS.len() - 1);
+            update(app, Message::SelectSetting(next));
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            update(
+                app,
+                Message::SelectSetting(app.selected_setting.saturating_sub(1)),
+            );
+        }
+        KeyCode::Char('g') | KeyCode::Home => update(app, Message::SelectSetting(0)),
+        KeyCode::Char('G') | KeyCode::End => {
+            update(app, Message::SelectSetting(SETTINGS.len() - 1));
+        }
+        KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Char('l') | KeyCode::Right => {
+            update(app, Message::ActivateSetting);
+        }
+        KeyCode::Char('h') | KeyCode::Esc | KeyCode::Left => update(app, Message::Back),
+        KeyCode::Char('q') => update(app, Message::Quit),
+        _ => {}
+    }
+}
+
 fn handle_help_key(app: &mut App, code: KeyCode) {
     match code {
         KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
@@ -1186,19 +1306,194 @@ fn validate_server_address(address: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Enter on a setting: flip a toggle, or open the text dialog for a value.
+fn activate_setting(app: &mut App) {
+    let Some(def) = SETTINGS.get(app.selected_setting) else {
+        return;
+    };
+    if let Some(instance) = app.selected_instance()
+        && app.is_instance_running(&instance.id)
+    {
+        app.set_error("Stop the instance before changing its settings".into());
+        return;
+    }
+    match def.kind {
+        SettingKind::Toggle => {
+            let on = app.settings_values.get(def.key).map(String::as_str) == Some("true");
+            save_setting(app, def, Some(if on { "false" } else { "true" }));
+        }
+        SettingKind::Text | SettingKind::Number => {
+            app.input_buffer = app
+                .settings_values
+                .get(def.key)
+                .cloned()
+                .unwrap_or_default();
+            app.input_mode = InputMode::EditSetting;
+        }
+    }
+}
+
+fn confirm_setting_input(app: &mut App) {
+    let Some(def) = SETTINGS.get(app.selected_setting) else {
+        return;
+    };
+    let text = app.input_buffer.trim().to_string();
+    if def.kind == SettingKind::Number
+        && !text.is_empty()
+        && let Err(e) = parse_number(&text)
+    {
+        app.set_error(e);
+        return;
+    }
+    app.input_buffer.clear();
+    app.input_mode = InputMode::Normal;
+    // Empty input resets the setting: Prism treats a missing key as "use the default".
+    save_setting(app, def, (!text.is_empty()).then_some(text.as_str()));
+}
+
+/// Write one setting (or remove it with `None`) to the selected instance's
+/// `instance.cfg` and refresh the view.
+///
+/// A value only applies while its group's override is on, so changing a gated
+/// setting also enables the override, in the same atomic write.
+fn save_setting(app: &mut App, def: &SettingDef, value: Option<&str>) {
+    let Some(instance) = app.selected_instance().cloned() else {
+        return;
+    };
+    let mut set: Vec<(&str, &str)> = Vec::new();
+    let mut remove: Vec<&str> = Vec::new();
+    match value {
+        Some(v) => set.push((def.key, v)),
+        None => remove.push(def.key),
+    }
+    if let Some(gate) = def.gate
+        && value.is_some()
+        && app.settings_values.get(gate).map(String::as_str) != Some("true")
+    {
+        set.push((gate, "true"));
+    }
+    match instance_ops::update_instance_cfg_with(&instance.path, &set, &remove) {
+        Ok(()) => {
+            app.load_instance_settings();
+        }
+        Err(e) => app.set_error(format!("Failed to save setting: {}", e)),
+    }
+}
+
+/// Apply the text dialog for rename / copy / change group on the selected instance.
+fn confirm_instance_input(app: &mut App) {
+    let text = app.input_buffer.trim().to_string();
+    let mode = app.input_mode;
+    let Some(instance) = app.selected_instance().cloned() else {
+        app.input_mode = InputMode::Normal;
+        return;
+    };
+
+    if text.is_empty() && mode != InputMode::SetInstanceGroup {
+        app.set_error("Name cannot be empty".into());
+        return;
+    }
+
+    let result = match mode {
+        InputMode::RenameInstance => instance_ops::rename_instance(&instance, &text)
+            .and_then(|_| app.reload_instances(Some(&instance.id))),
+        InputMode::CopyInstance => {
+            instance_ops::copy_instance(&app.instances_dir, &instance, &text)
+                .and_then(|new_id| app.reload_instances(Some(&new_id)))
+        }
+        InputMode::SetInstanceGroup => {
+            let group = (!text.is_empty()).then_some(text.as_str());
+            instance_ops::set_instance_group(&app.instances_dir, &instance.id, group)
+                .and_then(|_| app.reload_instances(Some(&instance.id)))
+        }
+        _ => Ok(()),
+    };
+
+    app.input_buffer.clear();
+    app.input_mode = InputMode::Normal;
+    if let Err(e) = result {
+        app.set_error(format!("Failed: {}", e));
+    }
+}
+
+/// How long to wait for a launched instance's Java process to show up
+/// (first launches can spend a while downloading assets/modpacks).
+const LAUNCH_DETECT_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Launch an instance, honoring the configured launch behavior.
+fn start_launch(app: &mut App, instance_id: String, server: Option<String>) {
+    if app.is_instance_running(&instance_id) {
+        app.set_error("Instance is already running".into());
+        return;
+    }
+    let account = app.active_account.as_ref().map(|a| a.username.clone());
+    match launch_instance(
+        app.app_config.prismlauncher_command.as_deref(),
+        &instance_id,
+        account.as_deref(),
+        server.as_deref(),
+    ) {
+        Err(e) => app.set_error(format!("Launch failed: {}", e)),
+        Ok(child) => {
+            app.running_instances.insert(
+                instance_id.clone(),
+                RunningInstance {
+                    pid: None,
+                    launched_at: Instant::now(),
+                    child: Some(child),
+                    kill_requested: false,
+                },
+            );
+            match app.app_config.launch_behavior {
+                LaunchBehavior::Keep => {}
+                LaunchBehavior::Close => app.running = false,
+                LaunchBehavior::Hide => app.hide_request = Some(instance_id),
+            }
+        }
+    }
+}
+
+/// True if `cmd` contains `path` as a whole path component, so that an
+/// instance at `.../Foo` does not match a process running `.../Foo2`.
+fn cmd_references_path(cmd: &str, path: &str) -> bool {
+    cmd.match_indices(path).any(|(i, _)| {
+        cmd[i + path.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| c == '/' || c == '\\' || c.is_whitespace() || c == ':' || c == '"')
+    })
+}
+
 /// Poll running instances by scanning for Java processes matching instance paths.
 /// Updates PIDs for tracked instances and removes entries where the game has stopped.
-fn poll_running_instances(app: &mut App) {
+pub(crate) fn poll_running_instances(app: &mut App) {
     let found_pids = scan_java_processes(&mut app.system, &app.instances);
 
     let mut to_remove = Vec::new();
+    let mut failures = Vec::new();
     for (id, running) in app.running_instances.iter_mut() {
+        // Watch the launcher process too: if it dies unsuccessfully before the game
+        // appears, the launch failed. A clean exit may just be a hand-off to an
+        // already running PrismLauncher, so keep waiting for Java in that case.
+        if let Some(child) = running.child.as_mut()
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            running.child = None;
+            if !status.success() && running.pid.is_none() && !found_pids.contains_key(id.as_str()) {
+                if !running.kill_requested {
+                    failures.push(format!("Launch of {id} failed: launcher exited ({status})"));
+                }
+                to_remove.push(id.clone());
+                continue;
+            }
+        }
+
         if let Some(&pid) = found_pids.get(id.as_str()) {
             running.pid = Some(pid);
         } else if running.pid.is_some() {
             // Had a PID but Java process is gone — game exited
             to_remove.push(id.clone());
-        } else if running.launched_at.elapsed() > Duration::from_secs(30) {
+        } else if running.launched_at.elapsed() > LAUNCH_DETECT_TIMEOUT {
             // Never found a Java process and it's been too long — give up
             to_remove.push(id.clone());
         }
@@ -1207,6 +1502,9 @@ fn poll_running_instances(app: &mut App) {
 
     for id in to_remove {
         app.running_instances.remove(&id);
+    }
+    if let Some(message) = failures.into_iter().next() {
+        app.set_error(message);
     }
 }
 
@@ -1244,7 +1542,7 @@ fn scan_java_processes(
 
         for inst in instances {
             let inst_path = inst.path.to_string_lossy();
-            if full_cmd.contains(&*inst_path) {
+            if cmd_references_path(&full_cmd, &inst_path) {
                 result.insert(inst.id.clone(), *pid);
                 break;
             }
@@ -1257,6 +1555,13 @@ fn scan_java_processes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_match_requires_component_boundary() {
+        assert!(cmd_references_path("java -Dx=/i/Foo/mods -jar a", "/i/Foo"));
+        assert!(cmd_references_path("java /i/Foo", "/i/Foo"));
+        assert!(!cmd_references_path("java -Dx=/i/Foo2/mods", "/i/Foo"));
+    }
 
     #[test]
     fn test_validate_server_address_valid() {

@@ -4,6 +4,7 @@ mod help;
 mod instances;
 mod logs;
 mod servers;
+mod settings;
 
 use crate::app::{App, ClickAction, InputMode, Screen};
 use crate::message::Message;
@@ -35,6 +36,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         Screen::Servers => servers::render(app, frame, content_area),
         Screen::Logs => logs::render(app, frame, content_area),
         Screen::InstanceDetails => details::render(app, frame, content_area),
+        Screen::InstanceSettings => settings::render(app, frame, content_area),
         Screen::Help => {
             instances::render(app, frame, content_area);
             help::render(app, frame, content_area);
@@ -59,7 +61,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
 fn render_tab_bar(app: &mut App, frame: &mut Frame, area: Rect) {
     let titles = vec!["Instances", "Accounts", "Servers", "Logs"];
     let selected = match app.screen {
-        Screen::Instances | Screen::InstanceDetails | Screen::Help => 0,
+        Screen::Instances | Screen::InstanceDetails | Screen::InstanceSettings | Screen::Help => 0,
         Screen::Accounts => 1,
         Screen::Servers => 2,
         Screen::Logs => 3,
@@ -111,10 +113,21 @@ fn render_input_dialog(app: &mut App, frame: &mut Frame, area: Rect) {
         InputMode::EditServerName => ("Edit Server", "Server name:"),
         InputMode::EditServerAddress => ("Edit Server", "Server address:"),
         InputMode::ConfirmDelete => ("Confirm Delete", "Delete this server? (y/n)"),
+        InputMode::EditSetting => ("Edit Setting", "Value (empty = default):"),
+        InputMode::RenameInstance => ("Rename Instance", "New name:"),
+        InputMode::CopyInstance => ("Copy Instance", "Name for the copy:"),
+        InputMode::SetInstanceGroup => ("Change Group", "Group (empty = none):"),
+        InputMode::ConfirmDeleteInstance => {
+            ("Delete Instance", "Permanently delete this instance? (y/n)")
+        }
+        InputMode::ConfirmQuit => ("Quit", "A game is still running. Quit TUI only? (y/n)"),
         InputMode::Normal | InputMode::Search | InputMode::LogSearch => return,
     };
 
-    let content = if app.input_mode == InputMode::ConfirmDelete {
+    let content = if matches!(
+        app.input_mode,
+        InputMode::ConfirmDelete | InputMode::ConfirmQuit | InputMode::ConfirmDeleteInstance
+    ) {
         prompt.to_string()
     } else {
         format!("{} {}_", prompt, app.input_buffer)
@@ -171,10 +184,11 @@ pub(super) fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
 }
 
 pub(crate) fn truncate(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
+    if s.chars().count() <= max_len {
         s.to_string()
     } else {
-        format!("{}...", &s[..max_len.saturating_sub(3)])
+        let kept: String = s.chars().take(max_len.saturating_sub(1)).collect();
+        format!("{}…", kept)
     }
 }
 
