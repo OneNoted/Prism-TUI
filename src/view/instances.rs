@@ -89,7 +89,9 @@ fn render_instance_table(app: &mut App, frame: &mut Frame, area: Rect) {
                     _ => unreachable!(),
                 };
                 let is_selected_group = selected_group_key.as_deref() == Some(group_name);
-                if is_selected_group {
+                // Only a fallback: an instance row (or an earlier header) wins, so a
+                // later header with the same display name can't pull the viewport away.
+                if is_selected_group && selected_row.is_none() {
                     selected_row = Some(row_idx);
                 }
                 let prefix = if is_selected_group { ">" } else { " " };
@@ -205,7 +207,12 @@ fn render_instance_table(app: &mut App, frame: &mut Frame, area: Rect) {
     }
 
     let total_visible = rows.len();
-    let offset = scroll_offset(selected_row.unwrap_or(0), total_visible, inner_height);
+    let offset = scroll_offset(
+        app.instances_offset,
+        selected_row.unwrap_or(0),
+        total_visible,
+        inner_height,
+    );
     let rows: Vec<Row> = rows.into_iter().skip(offset).collect();
     let mut rows = rows;
 
@@ -263,6 +270,7 @@ fn render_instance_table(app: &mut App, frame: &mut Frame, area: Rect) {
     );
 
     frame.render_widget(table, area);
+    app.instances_offset = offset;
 
     // Register click regions for visible rows
     // Content starts at area.y + 1 (top border)

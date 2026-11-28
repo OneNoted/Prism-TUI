@@ -187,6 +187,11 @@ pub struct App {
 
     // Help scroll
     pub help_scroll_offset: usize,
+    /// First visible row of each scrollable list (kept between frames).
+    pub instances_offset: usize,
+    pub accounts_offset: usize,
+    pub servers_offset: usize,
+    pub logs_offset: usize,
 
     // Group selection (for Tab collapse)
     pub selected_group_index: usize,
@@ -252,6 +257,10 @@ impl App {
             log_level_filter: HashSet::new(),
             app_config,
             help_scroll_offset: 0,
+            instances_offset: 0,
+            accounts_offset: 0,
+            servers_offset: 0,
+            logs_offset: 0,
             selected_group_index: 0,
             click_regions: Vec::new(),
             last_click_time: None,

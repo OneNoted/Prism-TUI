@@ -179,12 +179,21 @@ pub(crate) fn truncate(s: &str, max_len: usize) -> String {
     }
 }
 
-/// First visible row so that `selected` stays in view, centered when possible.
-pub(crate) fn scroll_offset(selected: usize, total: usize, visible: usize) -> usize {
+/// First visible row, given the previous one. The viewport only moves when the
+/// selection leaves it, so rows under the mouse stay put between the two clicks
+/// of a double-click.
+pub(crate) fn scroll_offset(prev: usize, selected: usize, total: usize, visible: usize) -> usize {
     if total <= visible {
         return 0;
     }
-    selected.saturating_sub(visible / 2).min(total - visible)
+    let max = total - visible;
+    let mut offset = prev.min(max);
+    if selected < offset {
+        offset = selected;
+    } else if selected >= offset + visible {
+        offset = selected + 1 - visible;
+    }
+    offset.min(max)
 }
 
 pub(crate) fn render_scrollbar(
@@ -272,8 +281,15 @@ mod tests {
 
     #[test]
     fn scroll_offset_keeps_selection_visible() {
-        assert_eq!(scroll_offset(0, 5, 10), 0);
-        assert_eq!(scroll_offset(50, 100, 10), 45);
-        assert_eq!(scroll_offset(99, 100, 10), 90);
+        assert_eq!(scroll_offset(0, 0, 5, 10), 0);
+        // jumping far ahead scrolls just enough to show the selection at the bottom
+        assert_eq!(scroll_offset(0, 50, 100, 10), 41);
+        assert_eq!(scroll_offset(0, 99, 100, 10), 90);
+        // selection inside the viewport leaves it alone
+        assert_eq!(scroll_offset(20, 27, 100, 10), 20);
+        // moving above the viewport scrolls up to the selection
+        assert_eq!(scroll_offset(20, 15, 100, 10), 15);
+        // list shrank: offset is clamped
+        assert_eq!(scroll_offset(90, 3, 12, 10), 2);
     }
 }

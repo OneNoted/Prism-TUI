@@ -128,7 +128,8 @@ fn render_account_list(app: &mut App, frame: &mut Frame, area: Rect) {
         .iter()
         .position(|&idx| idx == app.selected_account_index)
         .unwrap_or(0);
-    let offset = scroll_offset(selected_pos, total_items, inner_height);
+    let offset = scroll_offset(app.accounts_offset, selected_pos, total_items, inner_height);
+    app.accounts_offset = offset;
     let items: Vec<ListItem> = items.into_iter().skip(offset).collect();
 
     let list = if items.is_empty() {

@@ -133,7 +133,13 @@ fn render_file_list(app: &mut App, frame: &mut Frame, area: Rect) {
         .collect();
 
     let total_items = items.len();
-    let offset = scroll_offset(app.selected_log_index, total_items, inner_height);
+    let offset = scroll_offset(
+        app.logs_offset,
+        app.selected_log_index,
+        total_items,
+        inner_height,
+    );
+    app.logs_offset = offset;
     let items: Vec<ListItem> = items.into_iter().skip(offset).collect();
     let title = format!("Files ({})", app.log_entries.len());
     let list = List::new(items).block(

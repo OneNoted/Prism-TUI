@@ -142,7 +142,13 @@ fn render_server_list(app: &mut App, frame: &mut Frame, area: Rect) {
         .collect();
 
     let total_items = items.len();
-    let offset = scroll_offset(app.selected_server_index, total_items, inner_height);
+    let offset = scroll_offset(
+        app.servers_offset,
+        app.selected_server_index,
+        total_items,
+        inner_height,
+    );
+    app.servers_offset = offset;
     let items: Vec<ListItem> = items.into_iter().skip(offset).collect();
 
     let list = if items.is_empty() {
