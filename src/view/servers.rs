@@ -2,10 +2,11 @@ use crate::app::{App, ClickAction};
 use crate::message::Message;
 use crate::theme::ui;
 use crate::view::{
-    SELECTED_PREFIX, UNSELECTED_PREFIX, render_footer_bar, render_scrollbar, truncate,
+    SELECTED_PREFIX, UNSELECTED_PREFIX, render_footer_bar, render_scrollbar, scroll_offset,
+    truncate,
 };
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
+use ratatui::widgets::{Block, BorderType, List, ListItem, Paragraph};
 
 pub fn render(app: &mut App, frame: &mut Frame, area: Rect) {
     let chunks = Layout::default()
@@ -39,7 +40,11 @@ fn render_header(app: &mut App, frame: &mut Frame, area: Rect) {
         Span::raw("  "),
         Span::styled(back_text, Style::default().fg(ui::MUTED)),
     ]))
-    .block(Block::default().borders(Borders::ALL));
+    .block(
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(ui::BORDER)),
+    );
 
     frame.render_widget(header, area);
 
@@ -82,7 +87,11 @@ fn render_join_status(app: &mut App, frame: &mut Frame, area: Rect) {
             },
         ),
     ]))
-    .block(Block::default().borders(Borders::ALL));
+    .block(
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(ui::BORDER)),
+    );
 
     frame.render_widget(status, area);
 
@@ -117,6 +126,7 @@ fn render_server_list(app: &mut App, frame: &mut Frame, area: Rect) {
             let style = if is_selected {
                 Style::default()
                     .fg(ui::PRIMARY)
+                    .bg(ui::SELECTION_BG)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
@@ -132,6 +142,8 @@ fn render_server_list(app: &mut App, frame: &mut Frame, area: Rect) {
         .collect();
 
     let total_items = items.len();
+    let offset = scroll_offset(app.selected_server_index, total_items, inner_height);
+    let items: Vec<ListItem> = items.into_iter().skip(offset).collect();
 
     let list = if items.is_empty() {
         List::new(vec![ListItem::new(Span::styled(
@@ -141,13 +153,18 @@ fn render_server_list(app: &mut App, frame: &mut Frame, area: Rect) {
     } else {
         List::new(items)
     }
-    .block(Block::default().borders(Borders::ALL).title("Servers"));
+    .block(
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(ui::BORDER))
+            .title("Servers"),
+    );
 
     frame.render_widget(list, area);
 
     // Register click regions for each visible server item
-    for idx in 0..app.servers.len() {
-        let row_y = area.y + 1 + idx as u16;
+    for idx in offset..app.servers.len() {
+        let row_y = area.y + 1 + (idx - offset) as u16;
         if row_y >= area.y + area.height.saturating_sub(1) {
             break;
         }
@@ -161,13 +178,7 @@ fn render_server_list(app: &mut App, frame: &mut Frame, area: Rect) {
     }
 
     // Scrollbar
-    render_scrollbar(
-        frame,
-        area,
-        total_items,
-        inner_height,
-        app.selected_server_index.saturating_sub(inner_height / 2),
-    );
+    render_scrollbar(frame, area, total_items, inner_height, offset);
 }
 
 fn render_footer(app: &mut App, frame: &mut Frame, area: Rect) {

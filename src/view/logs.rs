@@ -2,10 +2,11 @@ use crate::app::{App, ClickAction, InputMode, LogLevel, LogSource};
 use crate::message::Message;
 use crate::theme::ui;
 use crate::view::{
-    SELECTED_PREFIX, UNSELECTED_PREFIX, render_footer_bar, render_scrollbar, truncate,
+    SELECTED_PREFIX, UNSELECTED_PREFIX, render_footer_bar, render_scrollbar, scroll_offset,
+    truncate,
 };
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
+use ratatui::widgets::{Block, BorderType, List, ListItem, Paragraph};
 
 pub fn render(app: &mut App, frame: &mut Frame, area: Rect) {
     let chunks = Layout::default()
@@ -78,7 +79,11 @@ fn render_header(app: &mut App, frame: &mut Frame, area: Rect) {
         ));
     }
 
-    let header = Paragraph::new(Line::from(spans)).block(Block::default().borders(Borders::ALL));
+    let header = Paragraph::new(Line::from(spans)).block(
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(ui::BORDER)),
+    );
 
     frame.render_widget(header, area);
 }
@@ -112,6 +117,7 @@ fn render_file_list(app: &mut App, frame: &mut Frame, area: Rect) {
             let style = if is_selected {
                 Style::default()
                     .fg(ui::PRIMARY)
+                    .bg(ui::SELECTION_BG)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
@@ -127,14 +133,21 @@ fn render_file_list(app: &mut App, frame: &mut Frame, area: Rect) {
         .collect();
 
     let total_items = items.len();
+    let offset = scroll_offset(app.selected_log_index, total_items, inner_height);
+    let items: Vec<ListItem> = items.into_iter().skip(offset).collect();
     let title = format!("Files ({})", app.log_entries.len());
-    let list = List::new(items).block(Block::default().borders(Borders::ALL).title(title));
+    let list = List::new(items).block(
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(ui::BORDER))
+            .title(title),
+    );
 
     frame.render_widget(list, area);
 
     // Register click regions for each visible log file item
-    for idx in 0..app.log_entries.len() {
-        let row_y = area.y + 1 + idx as u16;
+    for idx in offset..app.log_entries.len() {
+        let row_y = area.y + 1 + (idx - offset) as u16;
         if row_y >= area.y + area.height.saturating_sub(1) {
             break;
         }
@@ -148,13 +161,7 @@ fn render_file_list(app: &mut App, frame: &mut Frame, area: Rect) {
     }
 
     // Scrollbar
-    render_scrollbar(
-        frame,
-        area,
-        total_items,
-        inner_height,
-        app.selected_log_index.saturating_sub(inner_height / 2),
-    );
+    render_scrollbar(frame, area, total_items, inner_height, offset);
 }
 
 fn render_log_preview(app: &mut App, frame: &mut Frame, area: Rect) {
@@ -205,8 +212,12 @@ fn render_log_preview(app: &mut App, frame: &mut Frame, area: Rect) {
         )
     };
 
-    let preview =
-        Paragraph::new(visible_lines).block(Block::default().borders(Borders::ALL).title(title));
+    let preview = Paragraph::new(visible_lines).block(
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(ui::BORDER))
+            .title(title),
+    );
 
     frame.render_widget(preview, area);
 

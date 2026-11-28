@@ -1,9 +1,11 @@
 use crate::app::{App, ClickAction, InputMode};
 use crate::message::Message;
 use crate::theme::ui;
-use crate::view::{SELECTED_PREFIX, UNSELECTED_PREFIX, render_footer_bar, render_scrollbar};
+use crate::view::{
+    SELECTED_PREFIX, UNSELECTED_PREFIX, render_footer_bar, render_scrollbar, scroll_offset,
+};
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph};
+use ratatui::widgets::{Block, BorderType, List, ListItem, Paragraph};
 
 pub fn render(app: &mut App, frame: &mut Frame, area: Rect) {
     let chunks = Layout::default()
@@ -51,7 +53,11 @@ fn render_header(app: &mut App, frame: &mut Frame, area: Rect) {
         }
     }
 
-    let header = Paragraph::new(Line::from(spans)).block(Block::default().borders(Borders::ALL));
+    let header = Paragraph::new(Line::from(spans)).block(
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(ui::BORDER)),
+    );
 
     frame.render_widget(header, area);
 }
@@ -84,6 +90,7 @@ fn render_account_list(app: &mut App, frame: &mut Frame, area: Rect) {
             let style = if is_selected {
                 Style::default()
                     .fg(ui::PRIMARY)
+                    .bg(ui::SELECTION_BG)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
@@ -116,6 +123,13 @@ fn render_account_list(app: &mut App, frame: &mut Frame, area: Rect) {
     };
 
     let total_items = items.len();
+    let selected_pos = app
+        .filtered_account_indices
+        .iter()
+        .position(|&idx| idx == app.selected_account_index)
+        .unwrap_or(0);
+    let offset = scroll_offset(selected_pos, total_items, inner_height);
+    let items: Vec<ListItem> = items.into_iter().skip(offset).collect();
 
     let list = if items.is_empty() {
         let msg = if !app.search_query.is_empty() {
@@ -130,13 +144,18 @@ fn render_account_list(app: &mut App, frame: &mut Frame, area: Rect) {
     } else {
         List::new(items)
     }
-    .block(Block::default().borders(Borders::ALL).title(title));
+    .block(
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(ui::BORDER))
+            .title(title),
+    );
 
     frame.render_widget(list, area);
 
     // Register click regions for each visible account item
     let account_indices: Vec<usize> = app.filtered_account_indices.clone();
-    for (row_offset, idx) in account_indices.iter().enumerate() {
+    for (row_offset, idx) in account_indices.iter().skip(offset).enumerate() {
         let row_y = area.y + 1 + row_offset as u16;
         if row_y >= area.y + area.height.saturating_sub(1) {
             break;
@@ -151,18 +170,7 @@ fn render_account_list(app: &mut App, frame: &mut Frame, area: Rect) {
     }
 
     // Scrollbar
-    let selected_pos = app
-        .filtered_account_indices
-        .iter()
-        .position(|&idx| idx == app.selected_account_index)
-        .unwrap_or(0);
-    render_scrollbar(
-        frame,
-        area,
-        total_items,
-        inner_height,
-        selected_pos.saturating_sub(inner_height / 2),
-    );
+    render_scrollbar(frame, area, total_items, inner_height, offset);
 }
 
 fn render_footer(app: &mut App, frame: &mut Frame, area: Rect) {

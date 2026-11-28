@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Prism TUI
+GenericName=Minecraft Launcher (TUI)
+Comment=Terminal UI for PrismLauncher
+Exec=prism-tui
+Icon=prismlauncher
+Terminal=true
+Categories=Game;ConsoleOnly;
+Keywords=minecraft;prism;launcher;tui;

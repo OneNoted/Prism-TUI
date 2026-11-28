@@ -10,7 +10,7 @@ use crate::message::Message;
 use crate::theme::ui;
 use ratatui::prelude::*;
 use ratatui::widgets::{
-    Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Tabs,
+    Block, BorderType, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Tabs,
 };
 
 pub(crate) const SELECTED_PREFIX: &str = " > ";
@@ -122,8 +122,8 @@ fn render_input_dialog(app: &mut App, frame: &mut Frame, area: Rect) {
 
     let dialog = Paragraph::new(content)
         .block(
-            Block::default()
-                .borders(Borders::ALL)
+            Block::bordered()
+                .border_type(BorderType::Rounded)
                 .title(title)
                 .border_style(Style::default().fg(ui::DIALOG_BORDER)),
         )
@@ -151,8 +151,8 @@ fn render_error(error: &str, app: &mut App, frame: &mut Frame, area: Rect) {
 
     let error_widget = Paragraph::new(error)
         .block(
-            Block::default()
-                .borders(Borders::ALL)
+            Block::bordered()
+                .border_type(BorderType::Rounded)
                 .title("Error")
                 .border_style(Style::default().fg(ui::ERROR)),
         )
@@ -171,11 +171,20 @@ pub(super) fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
 }
 
 pub(crate) fn truncate(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
+    if s.chars().count() <= max_len {
         s.to_string()
     } else {
-        format!("{}...", &s[..max_len.saturating_sub(3)])
+        let kept: String = s.chars().take(max_len.saturating_sub(1)).collect();
+        format!("{}…", kept)
     }
+}
+
+/// First visible row so that `selected` stays in view, centered when possible.
+pub(crate) fn scroll_offset(selected: usize, total: usize, visible: usize) -> usize {
+    if total <= visible {
+        return 0;
+    }
+    selected.saturating_sub(visible / 2).min(total - visible)
 }
 
 pub(crate) fn render_scrollbar(
@@ -242,7 +251,29 @@ pub(crate) fn render_footer_bar(
         inner_x += total_len;
     }
 
-    let footer = Paragraph::new(Line::from(spans)).block(Block::default().borders(Borders::ALL));
+    let footer = Paragraph::new(Line::from(spans)).block(
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(ui::BORDER)),
+    );
 
     frame.render_widget(footer, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_is_char_safe() {
+        assert_eq!(truncate("héllo wörld", 6), "héllo…");
+        assert_eq!(truncate("short", 10), "short");
+    }
+
+    #[test]
+    fn scroll_offset_keeps_selection_visible() {
+        assert_eq!(scroll_offset(0, 5, 10), 0);
+        assert_eq!(scroll_offset(50, 100, 10), 45);
+        assert_eq!(scroll_offset(99, 100, 10), 90);
+    }
 }
