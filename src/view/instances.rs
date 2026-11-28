@@ -3,7 +3,7 @@ use crate::message::Message;
 use crate::theme::ui;
 use crate::view::{
     SELECTED_PREFIX, UNSELECTED_PREFIX, render_footer_bar, render_scrollbar, scroll_offset,
-    truncate,
+    spinner_frame, truncate,
 };
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, BorderType, Cell, Paragraph, Row, Table};
@@ -143,13 +143,26 @@ fn render_instance_table(app: &mut App, frame: &mut Frame, area: Rect) {
                     .map(|sj| sj.address.as_str())
                     .unwrap_or("");
 
-                let running_prefix = if is_running { "● " } else { "" };
+                // Until the Java process is detected the instance is still "launching".
+                let is_launching = app
+                    .running_instances
+                    .get(&instance.id)
+                    .is_some_and(|r| r.pid.is_none());
+                let (marker, marker_style) = if is_launching {
+                    (
+                        format!("{} ", spinner_frame()),
+                        Style::default().fg(ui::HIGHLIGHT),
+                    )
+                } else {
+                    ("● ".to_string(), Style::default().fg(ui::ACTIVE))
+                };
+                let running_prefix = if is_running { marker.as_str() } else { "" };
 
                 let name_cell = |max_len: usize| -> Cell<'_> {
                     if is_running {
                         Cell::from(Line::from(vec![
                             Span::styled(prefix, style),
-                            Span::styled("● ", Style::default().fg(ui::ACTIVE)),
+                            Span::styled(marker.clone(), marker_style),
                             Span::styled(
                                 truncate(
                                     &instance.name,

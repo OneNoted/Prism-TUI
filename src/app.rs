@@ -6,6 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
+const ERROR_TOAST_DURATION: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub struct RunningInstance {
     pub pid: Option<sysinfo::Pid>,
     pub launched_at: Instant,
@@ -150,6 +152,7 @@ pub struct App {
 
     // Error display
     pub error_message: Option<String>,
+    pub error_set_at: Option<Instant>,
 
     // Active account
     pub active_account: Option<Account>,
@@ -238,6 +241,7 @@ impl App {
             edit_server_name: String::new(),
             edit_server_address: String::new(),
             error_message: None,
+            error_set_at: None,
             active_account,
             search_query: String::new(),
             filtered_instance_indices: Vec::new(),
@@ -393,10 +397,22 @@ impl App {
 
     pub fn set_error(&mut self, msg: String) {
         self.error_message = Some(msg);
+        self.error_set_at = Some(Instant::now());
     }
 
     pub fn clear_error(&mut self) {
         self.error_message = None;
+        self.error_set_at = None;
+    }
+
+    /// Drop the error toast once it has been visible for a few seconds.
+    pub fn expire_error(&mut self) {
+        if self
+            .error_set_at
+            .is_some_and(|t| t.elapsed() >= ERROR_TOAST_DURATION)
+        {
+            self.clear_error();
+        }
     }
 
     pub fn update_search(&mut self, query: String) {
