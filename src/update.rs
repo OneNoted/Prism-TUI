@@ -1,4 +1,4 @@
-use crate::actions::{launch_instance, open_folder, open_in_editor};
+use crate::actions::{instance_ops, launch_instance, open_folder, open_in_editor};
 use crate::app::{App, ClickAction, InputMode, LogLevel, LogSource, RunningInstance, Screen};
 use crate::data::{Instance, LaunchBehavior, Server, load_log_content, load_log_entries};
 use crate::message::Message;
@@ -56,6 +56,53 @@ pub fn update(app: &mut App, msg: Message) {
                     .filter(|sj| sj.enabled)
                     .map(|sj| sj.address.clone());
                 start_launch(app, instance_id, server);
+            }
+        }
+
+        Message::RenameInstance => {
+            if let Some(instance) = app.selected_instance() {
+                app.input_buffer = instance.name.clone();
+                app.input_mode = InputMode::RenameInstance;
+            }
+        }
+
+        Message::CopyInstance => {
+            if let Some(instance) = app.selected_instance() {
+                if app.is_instance_running(&instance.id) {
+                    app.set_error("Stop the instance before copying it".into());
+                } else {
+                    app.input_buffer = format!("{} (copy)", instance.name);
+                    app.input_mode = InputMode::CopyInstance;
+                }
+            }
+        }
+
+        Message::MoveInstanceGroup => {
+            if let Some(instance) = app.selected_instance() {
+                app.input_buffer = instance.group.clone().unwrap_or_default();
+                app.input_mode = InputMode::SetInstanceGroup;
+            }
+        }
+
+        Message::DeleteInstance => {
+            if let Some(instance) = app.selected_instance() {
+                if app.is_instance_running(&instance.id) {
+                    app.set_error("Stop the instance before deleting it".into());
+                } else {
+                    app.input_mode = InputMode::ConfirmDeleteInstance;
+                }
+            }
+        }
+
+        Message::ConfirmDeleteInstance => {
+            app.input_mode = InputMode::Normal;
+            if let Some(instance) = app.selected_instance().cloned() {
+                let result = instance_ops::delete_instance(&app.instances_dir, &instance)
+                    .and_then(|_| app.reload_instances(None));
+                match result {
+                    Ok(()) => app.set_error(format!("Deleted \"{}\"", instance.name)),
+                    Err(e) => app.set_error(format!("Delete failed: {}", e)),
+                }
             }
         }
 
@@ -263,6 +310,9 @@ pub fn update(app: &mut App, msg: Message) {
                     app.input_buffer.clear();
                     app.input_mode = InputMode::Normal;
                 }
+            }
+            InputMode::RenameInstance | InputMode::CopyInstance | InputMode::SetInstanceGroup => {
+                confirm_instance_input(app);
             }
             _ => {}
         },
@@ -563,6 +613,15 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
             InputMode::ConfirmDelete => match code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     update(app, Message::ConfirmDeleteServer);
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    update(app, Message::InputCancel);
+                }
+                _ => {}
+            },
+            InputMode::ConfirmDeleteInstance => match code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    update(app, Message::ConfirmDeleteInstance);
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                     update(app, Message::InputCancel);
@@ -908,6 +967,10 @@ fn handle_instances_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Char('x') => {
             update(app, Message::KillInstance);
         }
+        KeyCode::Char('r') => update(app, Message::RenameInstance),
+        KeyCode::Char('c') => update(app, Message::CopyInstance),
+        KeyCode::Char('m') => update(app, Message::MoveInstanceGroup),
+        KeyCode::Char('d') => update(app, Message::DeleteInstance),
         KeyCode::Char('B') => {
             update(app, Message::CycleLaunchBehavior);
         }
@@ -1191,6 +1254,42 @@ fn validate_server_address(address: &str) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// Apply the text dialog for rename / copy / change group on the selected instance.
+fn confirm_instance_input(app: &mut App) {
+    let text = app.input_buffer.trim().to_string();
+    let mode = app.input_mode;
+    let Some(instance) = app.selected_instance().cloned() else {
+        app.input_mode = InputMode::Normal;
+        return;
+    };
+
+    if text.is_empty() && mode != InputMode::SetInstanceGroup {
+        app.set_error("Name cannot be empty".into());
+        return;
+    }
+
+    let result = match mode {
+        InputMode::RenameInstance => instance_ops::rename_instance(&instance, &text)
+            .and_then(|_| app.reload_instances(Some(&instance.id))),
+        InputMode::CopyInstance => {
+            instance_ops::copy_instance(&app.instances_dir, &instance, &text)
+                .and_then(|new_id| app.reload_instances(Some(&new_id)))
+        }
+        InputMode::SetInstanceGroup => {
+            let group = (!text.is_empty()).then_some(text.as_str());
+            instance_ops::set_instance_group(&app.instances_dir, &instance.id, group)
+                .and_then(|_| app.reload_instances(Some(&instance.id)))
+        }
+        _ => Ok(()),
+    };
+
+    app.input_buffer.clear();
+    app.input_mode = InputMode::Normal;
+    if let Err(e) = result {
+        app.set_error(format!("Failed: {}", e));
+    }
 }
 
 /// How long to wait for a launched instance's Java process to show up

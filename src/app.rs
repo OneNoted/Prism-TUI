@@ -1,4 +1,6 @@
-use crate::data::{Account, AppConfig, Instance, LogEntry, PrismConfig, Server};
+use crate::data::{
+    Account, AppConfig, Instance, LogEntry, PrismConfig, Server, load_groups, load_instances,
+};
 use crate::error::Result;
 use crate::message::Message;
 use ratatui::layout::Rect;
@@ -71,6 +73,10 @@ pub enum InputMode {
     EditServerAddress,
     ConfirmDelete,
     ConfirmQuit,
+    RenameInstance,
+    CopyInstance,
+    SetInstanceGroup,
+    ConfirmDeleteInstance,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +144,7 @@ pub struct App {
 
     // Data
     pub data_dir: PathBuf,
+    pub instances_dir: PathBuf,
     pub instances: Vec<Instance>,
     pub grouped_instances: Vec<GroupedInstances>,
     pub accounts: Vec<Account>,
@@ -212,7 +219,7 @@ pub struct App {
 
 impl App {
     pub fn new(config: PrismConfig, app_config: AppConfig) -> Result<Self> {
-        use crate::data::{load_accounts, load_groups, load_instances};
+        use crate::data::load_accounts;
 
         let instances_dir = config.instances_dir();
         let groups = load_groups(&instances_dir)?;
@@ -230,6 +237,7 @@ impl App {
             previous_screen: None,
             input_mode: InputMode::Normal,
             data_dir: config.data_dir,
+            instances_dir,
             instances,
             grouped_instances: Vec::new(),
             accounts,
@@ -502,6 +510,40 @@ impl App {
         // Rebuild filtered indices
         let instance_count = self.visible_instance_count();
         self.filtered_instance_indices = (0..instance_count).collect();
+    }
+
+    /// Re-read instances and groups from disk, keeping `select_id` (if any) selected.
+    pub fn reload_instances(&mut self, select_id: Option<&str>) -> Result<()> {
+        let groups = load_groups(&self.instances_dir)?;
+        self.instances = load_instances(&self.instances_dir, &groups)?;
+        self.sort_and_group_instances();
+
+        let target = select_id.and_then(|id| self.visual_index_of(id));
+        self.selected_instance_index = target.unwrap_or(0);
+        let max = self.visible_instance_count().saturating_sub(1);
+        self.selected_instance_index = self.selected_instance_index.min(max);
+        self.selected_group_index = self.group_index_for_instance(self.selected_instance_index);
+        self.search_query.clear();
+        self.filtered_instance_indices = (0..self.visible_instance_count()).collect();
+        Ok(())
+    }
+
+    /// Visual (non-collapsed) index of an instance, if it is currently visible.
+    fn visual_index_of(&self, id: &str) -> Option<usize> {
+        let mut visual = 0;
+        for group in &self.grouped_instances {
+            let key = group.group_name.as_deref().unwrap_or("Ungrouped");
+            if self.collapsed_groups.contains(key) {
+                continue;
+            }
+            for instance in &group.instances {
+                if instance.id == id {
+                    return Some(visual);
+                }
+                visual += 1;
+            }
+        }
+        None
     }
 
     pub fn update_log_search(&mut self) {

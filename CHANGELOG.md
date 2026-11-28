@@ -13,7 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `prismlauncher_command` setting and automatic Flatpak fallback
 - Confirmation when quitting while a game is running
 
+- Instance management: rename (`r`), copy (`c`), change group (`m`) and delete (`d`), editing `instance.cfg` / `instgroups.json` so changes show up in PrismLauncher
+
 ### Fixed
+
+- Toggling join-on-launch no longer lowercases every key in `instance.cfg` (it was rewritten through a case-insensitive ini parser, which turned e.g. `JavaPath` into `javapath`)
 
 - Launched games now run in their own process group so closing the TUI or terminal does not kill them
 - Killing an instance before its Java process is detected now stops the launcher; the instance stays marked running until the process has really exited (a second `x` force-kills)

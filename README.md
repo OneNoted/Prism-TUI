@@ -73,6 +73,10 @@ The application automatically detects your PrismLauncher data directory.
 | `s` | Open server list |
 | `a` | Select account |
 | `o` | Open instance folder |
+| `r` | Rename instance |
+| `c` | Copy instance |
+| `m` | Move instance to a group (empty name removes it from groups) |
+| `d` | Delete instance (asks for confirmation) |
 | `/` | Search instances |
 
 #### Servers Screen

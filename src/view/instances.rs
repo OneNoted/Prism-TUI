@@ -311,6 +311,10 @@ fn render_footer(app: &mut App, frame: &mut Frame, area: Rect) {
             ("a", "Account", Some(Message::OpenAccountScreen)),
             ("i", "Details", Some(Message::OpenInstanceDetails)),
             ("o", "Open", Some(Message::OpenInstanceFolder)),
+            ("r", "Rename", Some(Message::RenameInstance)),
+            ("c", "Copy", Some(Message::CopyInstance)),
+            ("m", "Group", Some(Message::MoveInstanceGroup)),
+            ("d", "Delete", Some(Message::DeleteInstance)),
             ("?", "Help", Some(Message::OpenHelp)),
             ("q", "Quit", Some(Message::Quit)),
         ]);
