@@ -2,10 +2,11 @@ use crate::app::{App, ClickAction, InputMode, VisualRow};
 use crate::message::Message;
 use crate::theme::ui;
 use crate::view::{
-    SELECTED_PREFIX, UNSELECTED_PREFIX, render_footer_bar, render_scrollbar, truncate,
+    SELECTED_PREFIX, UNSELECTED_PREFIX, render_footer_bar, render_scrollbar, scroll_offset,
+    truncate,
 };
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table};
+use ratatui::widgets::{Block, BorderType, Cell, Paragraph, Row, Table};
 
 pub fn render(app: &mut App, frame: &mut Frame, area: Rect) {
     let chunks = Layout::default()
@@ -56,7 +57,11 @@ fn render_header(app: &mut App, frame: &mut Frame, area: Rect) {
         }
     }
 
-    let header = Paragraph::new(Line::from(spans)).block(Block::default().borders(Borders::ALL));
+    let header = Paragraph::new(Line::from(spans)).block(
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(ui::BORDER)),
+    );
 
     frame.render_widget(header, area);
 }
@@ -84,6 +89,11 @@ fn render_instance_table(app: &mut App, frame: &mut Frame, area: Rect) {
                     _ => unreachable!(),
                 };
                 let is_selected_group = selected_group_key.as_deref() == Some(group_name);
+                // Only a fallback: an instance row (or an earlier header) wins, so a
+                // later header with the same display name can't pull the viewport away.
+                if is_selected_group && selected_row.is_none() {
+                    selected_row = Some(row_idx);
+                }
                 let prefix = if is_selected_group { ">" } else { " " };
                 let header_text = format!("{} {} {} ({})", prefix, indicator, group_name, count);
                 let style = if is_selected_group {
@@ -197,6 +207,14 @@ fn render_instance_table(app: &mut App, frame: &mut Frame, area: Rect) {
     }
 
     let total_visible = rows.len();
+    let offset = scroll_offset(
+        app.instances_offset,
+        selected_row.unwrap_or(0),
+        total_visible,
+        inner_height,
+    );
+    let rows: Vec<Row> = rows.into_iter().skip(offset).collect();
+    let mut rows = rows;
 
     if rows.is_empty() {
         let msg = if !app.search_query.is_empty() {
@@ -244,14 +262,20 @@ fn render_instance_table(app: &mut App, frame: &mut Frame, area: Rect) {
         ]
     };
 
-    let table = Table::new(rows, widths).block(Block::default().borders(Borders::ALL).title(title));
+    let table = Table::new(rows, widths).block(
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(ui::BORDER))
+            .title(title),
+    );
 
     frame.render_widget(table, area);
+    app.instances_offset = offset;
 
     // Register click regions for visible rows
     // Content starts at area.y + 1 (top border)
-    for (row_idx, vrow) in visual.iter().enumerate() {
-        let row_y = area.y + 1 + row_idx as u16;
+    for (row_idx, vrow) in visual.iter().enumerate().skip(offset) {
+        let row_y = area.y + 1 + (row_idx - offset) as u16;
         if row_y >= area.y + area.height.saturating_sub(1) {
             break; // past visible area (bottom border)
         }
@@ -272,15 +296,7 @@ fn render_instance_table(app: &mut App, frame: &mut Frame, area: Rect) {
     }
 
     // Scrollbar
-    if let Some(sel) = selected_row {
-        render_scrollbar(
-            frame,
-            area,
-            total_visible,
-            inner_height,
-            sel.saturating_sub(inner_height / 2),
-        );
-    }
+    render_scrollbar(frame, area, total_visible, inner_height, offset);
 }
 
 fn render_footer(app: &mut App, frame: &mut Frame, area: Rect) {

@@ -305,7 +305,7 @@ pub fn load_instances(
     }
 
     // Sort by last launch time (most recent first)
-    instances.sort_by(|a, b| b.last_launch.cmp(&a.last_launch));
+    instances.sort_by_key(|a| std::cmp::Reverse(a.last_launch));
 
     Ok(instances)
 }

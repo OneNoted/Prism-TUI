@@ -78,6 +78,12 @@ pub mod ui {
     /// Debug log level
     pub const DEBUG: Color = colors::OVERLAY0;
 
+    /// Default panel borders
+    pub const BORDER: Color = colors::SURFACE2;
+
+    /// Selected row background
+    pub const SELECTION_BG: Color = colors::SURFACE0;
+
     /// Dialog borders
     pub const DIALOG_BORDER: Color = colors::YELLOW;
 

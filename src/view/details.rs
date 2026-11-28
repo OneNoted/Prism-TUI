@@ -3,7 +3,7 @@ use crate::message::Message;
 use crate::theme::ui;
 use crate::view::render_footer_bar;
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 pub fn render(app: &mut App, frame: &mut Frame, area: Rect) {
     let chunks = Layout::default()
@@ -21,8 +21,8 @@ fn render_details(app: &mut App, frame: &mut Frame, area: Rect) {
         None => {
             let empty = Paragraph::new("No instance selected")
                 .block(
-                    Block::default()
-                        .borders(Borders::ALL)
+                    Block::bordered()
+                        .border_type(BorderType::Rounded)
                         .title("Instance Details"),
                 )
                 .style(Style::default().fg(ui::MUTED));
@@ -121,7 +121,12 @@ fn render_details(app: &mut App, frame: &mut Frame, area: Rect) {
 
     let title = format!("Instance Details: {}", instance.name);
     let details = Paragraph::new(lines)
-        .block(Block::default().borders(Borders::ALL).title(title))
+        .block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(ui::BORDER))
+                .title(title),
+        )
         .wrap(Wrap { trim: false });
 
     frame.render_widget(details, area);
