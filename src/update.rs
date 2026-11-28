@@ -1,5 +1,6 @@
 use crate::actions::{instance_ops, launch_instance, open_folder, open_in_editor};
 use crate::app::{App, ClickAction, InputMode, LogLevel, LogSource, RunningInstance, Screen};
+use crate::data::settings::{SETTINGS, SettingKind, parse_number};
 use crate::data::{Instance, LaunchBehavior, Server, load_log_content, load_log_entries};
 use crate::message::Message;
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
@@ -58,6 +59,21 @@ pub fn update(app: &mut App, msg: Message) {
                 start_launch(app, instance_id, server);
             }
         }
+
+        Message::OpenInstanceSettings => {
+            if app.load_instance_settings() {
+                app.previous_screen = Some(app.screen);
+                app.screen = Screen::InstanceSettings;
+            }
+        }
+
+        Message::SelectSetting(idx) => {
+            if idx < SETTINGS.len() {
+                app.selected_setting = idx;
+            }
+        }
+
+        Message::ActivateSetting => activate_setting(app),
 
         Message::RenameInstance => {
             if let Some(instance) = app.selected_instance() {
@@ -311,6 +327,7 @@ pub fn update(app: &mut App, msg: Message) {
                     app.input_mode = InputMode::Normal;
                 }
             }
+            InputMode::EditSetting => confirm_setting_input(app),
             InputMode::RenameInstance | InputMode::CopyInstance | InputMode::SetInstanceGroup => {
                 confirm_instance_input(app);
             }
@@ -653,6 +670,7 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         Screen::Servers => handle_servers_key(app, code),
         Screen::Logs => handle_logs_key(app, code),
         Screen::InstanceDetails => handle_details_key(app, code),
+        Screen::InstanceSettings => handle_settings_key(app, code),
         Screen::Help => handle_help_key(app, code),
     }
 }
@@ -713,6 +731,12 @@ fn handle_mouse(app: &mut App, mouse: crossterm::event::MouseEvent) {
                         update(app, Message::SelectServer(idx));
                         if is_double_click {
                             update(app, Message::LaunchWithServer);
+                        }
+                    }
+                    Screen::InstanceSettings => {
+                        update(app, Message::SelectSetting(idx));
+                        if is_double_click {
+                            update(app, Message::ActivateSetting);
                         }
                     }
                     _ => {}
@@ -967,6 +991,7 @@ fn handle_instances_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Char('x') => {
             update(app, Message::KillInstance);
         }
+        KeyCode::Char('e') => update(app, Message::OpenInstanceSettings),
         KeyCode::Char('r') => update(app, Message::RenameInstance),
         KeyCode::Char('c') => update(app, Message::CopyInstance),
         KeyCode::Char('m') => update(app, Message::MoveInstanceGroup),
@@ -1121,6 +1146,31 @@ fn handle_details_key(app: &mut App, code: KeyCode) {
     }
 }
 
+fn handle_settings_key(app: &mut App, code: KeyCode) {
+    match code {
+        KeyCode::Char('j') | KeyCode::Down => {
+            let next = (app.selected_setting + 1).min(SETTINGS.len() - 1);
+            update(app, Message::SelectSetting(next));
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            update(
+                app,
+                Message::SelectSetting(app.selected_setting.saturating_sub(1)),
+            );
+        }
+        KeyCode::Char('g') | KeyCode::Home => update(app, Message::SelectSetting(0)),
+        KeyCode::Char('G') | KeyCode::End => {
+            update(app, Message::SelectSetting(SETTINGS.len() - 1));
+        }
+        KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Char('l') | KeyCode::Right => {
+            update(app, Message::ActivateSetting);
+        }
+        KeyCode::Char('h') | KeyCode::Esc | KeyCode::Left => update(app, Message::Back),
+        KeyCode::Char('q') => update(app, Message::Quit),
+        _ => {}
+    }
+}
+
 fn handle_help_key(app: &mut App, code: KeyCode) {
     match code {
         KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
@@ -1254,6 +1304,70 @@ fn validate_server_address(address: &str) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// Enter on a setting: flip a toggle, or open the text dialog for a value.
+fn activate_setting(app: &mut App) {
+    let Some(def) = SETTINGS.get(app.selected_setting) else {
+        return;
+    };
+    if let Some(instance) = app.selected_instance()
+        && app.is_instance_running(&instance.id)
+    {
+        app.set_error("Stop the instance before changing its settings".into());
+        return;
+    }
+    match def.kind {
+        SettingKind::Toggle => {
+            let on = app.settings_values.get(def.key).map(String::as_str) == Some("true");
+            save_setting(app, def.key, if on { "false" } else { "true" });
+        }
+        SettingKind::Text | SettingKind::Number => {
+            app.input_buffer = app
+                .settings_values
+                .get(def.key)
+                .cloned()
+                .unwrap_or_default();
+            app.input_mode = InputMode::EditSetting;
+        }
+    }
+}
+
+fn confirm_setting_input(app: &mut App) {
+    let Some(def) = SETTINGS.get(app.selected_setting) else {
+        return;
+    };
+    let text = app.input_buffer.trim().to_string();
+    if def.kind == SettingKind::Number
+        && !text.is_empty()
+        && let Err(e) = parse_number(&text)
+    {
+        app.set_error(e);
+        return;
+    }
+    app.input_buffer.clear();
+    app.input_mode = InputMode::Normal;
+    save_setting(app, def.key, &text);
+    // A value only applies while its group's override is on, so turn it on.
+    if !text.is_empty()
+        && let Some(gate) = def.gate
+        && app.settings_values.get(gate).map(String::as_str) != Some("true")
+    {
+        save_setting(app, gate, "true");
+    }
+}
+
+/// Write one setting to the selected instance's `instance.cfg` and refresh the view.
+fn save_setting(app: &mut App, key: &str, value: &str) {
+    let Some(instance) = app.selected_instance().cloned() else {
+        return;
+    };
+    match instance_ops::update_instance_cfg(&instance.path, &[(key, value)]) {
+        Ok(()) => {
+            app.load_instance_settings();
+        }
+        Err(e) => app.set_error(format!("Failed to save setting: {}", e)),
+    }
 }
 
 /// Apply the text dialog for rename / copy / change group on the selected instance.

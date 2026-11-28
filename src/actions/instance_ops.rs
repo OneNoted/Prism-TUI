@@ -527,3 +527,35 @@ mod server_join_tests {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+/// Read all `key=value` pairs of `[section]` (keys keep their case).
+pub fn read_cfg_values(content: &str, section: &str) -> std::collections::HashMap<String, String> {
+    let header = format!("[{}]", section);
+    let mut in_section = false;
+    let mut out = std::collections::HashMap::new();
+    for line in content.lines() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            in_section = t == header;
+        } else if in_section && let Some((k, v)) = t.split_once('=') {
+            out.insert(k.trim().to_string(), v.to_string());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::*;
+
+    #[test]
+    fn reads_only_requested_section_with_case() {
+        let m = read_cfg_values(
+            "[General]\nJavaPath=/j\nJvmArgs=-Xss1M -Dx=y\n[B]\nz=1\n",
+            "General",
+        );
+        assert_eq!(m.get("JavaPath").map(String::as_str), Some("/j"));
+        assert_eq!(m.get("JvmArgs").map(String::as_str), Some("-Xss1M -Dx=y"));
+        assert!(!m.contains_key("z"));
+    }
+}

@@ -4,6 +4,7 @@ mod help;
 mod instances;
 mod logs;
 mod servers;
+mod settings;
 
 use crate::app::{App, ClickAction, InputMode, Screen};
 use crate::message::Message;
@@ -35,6 +36,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         Screen::Servers => servers::render(app, frame, content_area),
         Screen::Logs => logs::render(app, frame, content_area),
         Screen::InstanceDetails => details::render(app, frame, content_area),
+        Screen::InstanceSettings => settings::render(app, frame, content_area),
         Screen::Help => {
             instances::render(app, frame, content_area);
             help::render(app, frame, content_area);
@@ -59,7 +61,7 @@ pub fn render(app: &mut App, frame: &mut Frame) {
 fn render_tab_bar(app: &mut App, frame: &mut Frame, area: Rect) {
     let titles = vec!["Instances", "Accounts", "Servers", "Logs"];
     let selected = match app.screen {
-        Screen::Instances | Screen::InstanceDetails | Screen::Help => 0,
+        Screen::Instances | Screen::InstanceDetails | Screen::InstanceSettings | Screen::Help => 0,
         Screen::Accounts => 1,
         Screen::Servers => 2,
         Screen::Logs => 3,
@@ -111,6 +113,7 @@ fn render_input_dialog(app: &mut App, frame: &mut Frame, area: Rect) {
         InputMode::EditServerName => ("Edit Server", "Server name:"),
         InputMode::EditServerAddress => ("Edit Server", "Server address:"),
         InputMode::ConfirmDelete => ("Confirm Delete", "Delete this server? (y/n)"),
+        InputMode::EditSetting => ("Edit Setting", "Value (empty = default):"),
         InputMode::RenameInstance => ("Rename Instance", "New name:"),
         InputMode::CopyInstance => ("Copy Instance", "Name for the copy:"),
         InputMode::SetInstanceGroup => ("Change Group", "Group (empty = none):"),

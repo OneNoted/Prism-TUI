@@ -34,6 +34,7 @@ pub enum Screen {
     Servers,
     Logs,
     InstanceDetails,
+    InstanceSettings,
     Help,
 }
 
@@ -77,6 +78,7 @@ pub enum InputMode {
     CopyInstance,
     SetInstanceGroup,
     ConfirmDeleteInstance,
+    EditSetting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +217,9 @@ pub struct App {
     /// Set when launching in "hide" mode: the main loop suspends the TUI until
     /// the launched instance exits.
     pub hide_request: Option<String>,
+    /// Raw `[General]` values of the instance whose settings are open.
+    pub settings_values: HashMap<String, String>,
+    pub selected_setting: usize,
 }
 
 impl App {
@@ -268,6 +273,8 @@ impl App {
             log_level_filter: HashSet::new(),
             app_config,
             hide_request: None,
+            settings_values: HashMap::new(),
+            selected_setting: 0,
             help_scroll_offset: 0,
             selected_group_index: 0,
             click_regions: Vec::new(),
@@ -526,6 +533,26 @@ impl App {
         self.search_query.clear();
         self.filtered_instance_indices = (0..self.visible_instance_count()).collect();
         Ok(())
+    }
+
+    /// Load the selected instance's `instance.cfg` values for the settings screen.
+    /// Returns false (and sets an error) if there is no readable instance.
+    pub fn load_instance_settings(&mut self) -> bool {
+        let Some(instance) = self.selected_instance() else {
+            return false;
+        };
+        let path = instance.path.join("instance.cfg");
+        match std::fs::read_to_string(&path) {
+            Ok(content) => {
+                self.settings_values =
+                    crate::actions::instance_ops::read_cfg_values(&content, "General");
+                true
+            }
+            Err(e) => {
+                self.set_error(format!("Failed to read instance.cfg: {}", e));
+                false
+            }
+        }
     }
 
     /// Visual (non-collapsed) index of an instance, if it is currently visible.

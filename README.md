@@ -73,6 +73,7 @@ The application automatically detects your PrismLauncher data directory.
 | `s` | Open server list |
 | `a` | Select account |
 | `o` | Open instance folder |
+| `e` | Instance settings (Java path, memory, JVM args, commands, window) |
 | `r` | Rename instance |
 | `c` | Copy instance |
 | `m` | Move instance to a group (empty name removes it from groups) |

@@ -5,6 +5,7 @@ pub mod groups;
 pub mod instance;
 pub mod logs;
 pub mod servers;
+pub mod settings;
 
 pub use accounts::{Account, load_accounts};
 pub use app_config::{AppConfig, LaunchBehavior};

@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Instance management: rename (`r`), copy (`c`), change group (`m`) and delete (`d`), editing `instance.cfg` / `instgroups.json` so changes show up in PrismLauncher
 
+- Instance settings screen (`e`): Java path, memory, JVM arguments, pre-launch/wrapper/post-exit commands and window size, with Prism's per-group override toggles
+
 ### Fixed
 
 - Toggling join-on-launch no longer lowercases every key in `instance.cfg` (it was rewritten through a case-insensitive ini parser, which turned e.g. `JavaPath` into `javapath`)

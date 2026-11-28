@@ -55,6 +55,10 @@ const INSTANCE_KEYS: &[HelpEntry] = &[
         description: "Open folder",
     },
     HelpEntry {
+        key: "e",
+        description: "Instance settings (Java, memory, JVM args, commands, window)",
+    },
+    HelpEntry {
         key: "r / c / m / d",
         description: "Rename / copy / move to group / delete",
     },
