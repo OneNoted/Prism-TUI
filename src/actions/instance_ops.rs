@@ -9,7 +9,59 @@ use serde_json::{Map, Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Encode a value the way PrismLauncher's QSettings INI writer does: backslashes
+/// and control characters are escaped, and values containing `;` `,` `=` `"` or
+/// leading/trailing whitespace are wrapped in double quotes.
+pub fn encode_ini_value(value: &str) -> String {
+    let needs_quotes = value.chars().any(|c| matches!(c, ';' | ',' | '=' | '"'))
+        || value.starts_with(char::is_whitespace)
+        || value.ends_with(char::is_whitespace);
+    let mut out = String::with_capacity(value.len() + 2);
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '"' => out.push_str("\\\""),
+            c => out.push(c),
+        }
+    }
+    if needs_quotes {
+        format!("\"{out}\"")
+    } else {
+        out
+    }
+}
+
+/// Inverse of [`encode_ini_value`]: strip surrounding quotes and resolve escapes.
+pub fn decode_ini_value(raw: &str) -> String {
+    let t = raw.trim();
+    let inner = if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        &t[1..t.len() - 1]
+    } else {
+        t
+    };
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
 /// Set `key=value` pairs in `[section]` of an ini document, line by line.
+/// Values are written in Prism's INI encoding.
 ///
 /// Unlike a parse/serialize round trip this keeps key casing, ordering and
 /// every unrelated line untouched (PrismLauncher keys are case-sensitive).
@@ -42,14 +94,14 @@ pub fn set_cfg_values(content: &str, section: &str, pairs: &[(&str, &str)]) -> S
             && let Some(pos) = pending.iter().position(|(k, _)| *k == key.trim())
         {
             let (k, v) = pending.remove(pos);
-            *line = format!("{}={}", k, v);
+            *line = format!("{}={}", k, encode_ini_value(v));
         }
     }
 
     if !pending.is_empty() {
         let new_lines: Vec<String> = pending
             .iter()
-            .map(|(k, v)| format!("{}={}", k, v))
+            .map(|(k, v)| format!("{}={}", k, encode_ini_value(v)))
             .collect();
         match section_end {
             Some(at) => {
@@ -72,6 +124,38 @@ pub fn set_cfg_values(content: &str, section: &str, pairs: &[(&str, &str)]) -> S
     out
 }
 
+/// Remove `keys` from `[section]` (Prism resets a setting to its default by dropping the key).
+pub fn remove_cfg_keys(content: &str, section: &str, keys: &[&str]) -> String {
+    let header = format!("[{}]", section);
+    let mut in_section = false;
+    let mut out: Vec<&str> = Vec::new();
+    for line in content.lines() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            in_section = t == header;
+        } else if in_section
+            && let Some((k, _)) = t.split_once('=')
+            && keys.contains(&k.trim())
+        {
+            continue;
+        }
+        out.push(line);
+    }
+    let mut s = out.join("\n");
+    s.push('\n');
+    s
+}
+
+/// Read a file, treating "not found" as empty but surfacing every other error so
+/// a transient read failure can never lead to overwriting the file with less.
+fn read_or_empty(path: &Path) -> Result<String> {
+    match fs::read_to_string(path) {
+        Ok(s) => Ok(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Atomically write a file (temp file in the same directory, then rename).
 fn write_atomic(path: &Path, content: &str) -> Result<()> {
     let tmp = path.with_extension("tmp-prism-tui");
@@ -82,9 +166,19 @@ fn write_atomic(path: &Path, content: &str) -> Result<()> {
 
 /// Update `[General]` values in an instance's `instance.cfg`.
 pub fn update_instance_cfg(instance_dir: &Path, pairs: &[(&str, &str)]) -> Result<()> {
+    update_instance_cfg_with(instance_dir, pairs, &[])
+}
+
+/// Set some `[General]` values and remove others in a single atomic write.
+pub fn update_instance_cfg_with(
+    instance_dir: &Path,
+    set: &[(&str, &str)],
+    remove: &[&str],
+) -> Result<()> {
     let path = instance_dir.join("instance.cfg");
-    let content = fs::read_to_string(&path).unwrap_or_default();
-    write_atomic(&path, &set_cfg_values(&content, "General", pairs))
+    let content = read_or_empty(&path)?;
+    let content = remove_cfg_keys(&content, "General", remove);
+    write_atomic(&path, &set_cfg_values(&content, "General", set))
 }
 
 /// Change the display name (the instance folder/id is left alone, like Prism).
@@ -150,20 +244,27 @@ pub fn copy_instance(instances_dir: &Path, instance: &Instance, new_name: &str) 
     let new_id = unique_folder(instances_dir, &sanitize_folder_name(new_name));
     let dst = instances_dir.join(&new_id);
 
-    if let Err(e) = copy_dir_recursive(&instance.path, &dst) {
+    // Any failure while finishing the copy removes it again, so a retry doesn't
+    // leave "Name (2)", "Name (3)" ... half-made folders behind.
+    let finish = || -> Result<()> {
+        copy_dir_recursive(&instance.path, &dst)?;
+        update_instance_cfg(
+            &dst,
+            &[
+                ("name", new_name),
+                ("totalTimePlayed", "0"),
+                ("lastLaunchTime", "0"),
+            ],
+        )?;
+        if let Some(group) = &instance.group {
+            set_instance_group(instances_dir, &new_id, Some(group))?;
+        }
+        Ok(())
+    };
+    if let Err(e) = finish() {
         let _ = fs::remove_dir_all(&dst);
+        let _ = set_instance_group(instances_dir, &new_id, None);
         return Err(e);
-    }
-    update_instance_cfg(
-        &dst,
-        &[
-            ("name", new_name),
-            ("totalTimePlayed", "0"),
-            ("lastLaunchTime", "0"),
-        ],
-    )?;
-    if let Some(group) = &instance.group {
-        set_instance_group(instances_dir, &new_id, Some(group))?;
     }
     Ok(new_id)
 }
@@ -194,9 +295,11 @@ fn groups_path(instances_dir: &Path) -> PathBuf {
 /// Other fields of `instgroups.json` (e.g. each group's collapsed state) are preserved.
 pub fn set_instance_group(instances_dir: &Path, id: &str, group: Option<&str>) -> Result<()> {
     let path = groups_path(instances_dir);
-    let mut root: Value = match fs::read_to_string(&path) {
-        Ok(s) => serde_json::from_str(&s)?,
-        Err(_) => json!({ "formatVersion": "1", "groups": {} }),
+    let existing = read_or_empty(&path)?;
+    let mut root: Value = if existing.trim().is_empty() {
+        json!({ "formatVersion": "1", "groups": {} })
+    } else {
+        serde_json::from_str(&existing)?
     };
 
     let groups = root
@@ -273,6 +376,56 @@ mod tests {
     fn cfg_edit_creates_missing_section() {
         let out = set_cfg_values("[A]\nx=1\n", "General", &[("name", "N")]);
         assert_eq!(out, "[A]\nx=1\n\n[General]\nname=N\n");
+    }
+
+    #[test]
+    fn ini_values_round_trip_through_prism_encoding() {
+        for v in [
+            r"C:\Java\bin\javaw.exe",
+            r#"-Dname="quoted value" -Xmx2G"#,
+            "a, b; c=d",
+            " padded ",
+            "line1\nline2\ttab",
+            "plain",
+            "",
+        ] {
+            assert_eq!(decode_ini_value(&encode_ini_value(v)), v, "{v:?}");
+        }
+        assert_eq!(encode_ini_value(r"C:\Java"), r"C:\\Java");
+        assert_eq!(encode_ini_value("a,b"), "\"a,b\"");
+        assert_eq!(encode_ini_value("plain"), "plain");
+    }
+
+    #[test]
+    fn remove_keys_drops_only_that_section_key() {
+        let src = "[General]\nA=1\nB=2\n[Other]\nA=keep\n";
+        assert_eq!(
+            remove_cfg_keys(src, "General", &["A"]),
+            "[General]\nB=2\n[Other]\nA=keep\n"
+        );
+    }
+
+    #[test]
+    fn unreadable_cfg_is_not_overwritten() {
+        let dir = scratch_dir();
+        // a directory where instance.cfg should be: reading fails with a non-NotFound error
+        fs::create_dir_all(dir.join("Bad/instance.cfg")).unwrap();
+        assert!(update_instance_cfg(&dir.join("Bad"), &[("name", "x")]).is_err());
+        assert!(dir.join("Bad/instance.cfg").is_dir());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_copy_leaves_no_folder() {
+        let dir = scratch_dir();
+        let inst = make_instance(&dir, "Old");
+        // corrupt instgroups.json so the group step fails after the copy
+        fs::write(groups_path(&dir), "not json").unwrap();
+        let mut inst = inst;
+        inst.group = Some("G".into());
+        assert!(copy_instance(&dir, &inst, "Copy").is_err());
+        assert!(!dir.join("Copy").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
