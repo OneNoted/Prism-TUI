@@ -55,6 +55,10 @@ const INSTANCE_KEYS: &[HelpEntry] = &[
         description: "Open folder",
     },
     HelpEntry {
+        key: "B",
+        description: "Cycle launch behavior (keep/hide/close)",
+    },
+    HelpEntry {
         key: "S",
         description: "Cycle sort mode",
     },

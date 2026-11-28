@@ -28,6 +28,23 @@ impl Terminal {
     }
 }
 
+impl Terminal {
+    /// Leave the alternate screen and raw mode so the shell is usable
+    /// (used while a launched game runs in "hide" mode).
+    pub fn suspend(&mut self) -> Result<()> {
+        restore_terminal()?;
+        Ok(())
+    }
+
+    /// Re-enter the TUI after `suspend`.
+    pub fn resume(&mut self) -> Result<()> {
+        enable_raw_mode()?;
+        execute!(stdout(), EnterAlternateScreen, EnableMouseCapture)?;
+        self.terminal.clear()?;
+        Ok(())
+    }
+}
+
 impl Drop for Terminal {
     fn drop(&mut self) {
         let _ = restore_terminal();

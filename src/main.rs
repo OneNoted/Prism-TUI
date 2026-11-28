@@ -39,6 +39,11 @@ async fn main() -> Result<()> {
     while app.running {
         terminal.draw(|frame| view::render(&mut app, frame))?;
 
+        if let Some(id) = app.hide_request.take() {
+            hide_until_exit(&mut app, &mut terminal, &id)?;
+            continue;
+        }
+
         if let Some(event) = events.next().await {
             let msg = match event {
                 Event::Key(key) => Message::Key(key),
@@ -50,5 +55,23 @@ async fn main() -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+/// "Hide" launch behavior: give the terminal back while the game runs, then
+/// restore the TUI once the launcher process for `instance_id` exits.
+fn hide_until_exit(app: &mut App, terminal: &mut Terminal, instance_id: &str) -> Result<()> {
+    let child = app
+        .running_instances
+        .get_mut(instance_id)
+        .and_then(|r| r.child.take());
+
+    if let Some(mut child) = child {
+        terminal.suspend()?;
+        println!("Launched {instance_id}; prism-tui will return when the game exits.");
+        let _ = child.wait();
+        terminal.resume()?;
+    }
+    app.running_instances.remove(instance_id);
     Ok(())
 }

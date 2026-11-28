@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `launch_behavior` setting (`keep`/`hide`/`close`, cycle with `B`) like Prism's launcher visibility
+- `prismlauncher_command` setting and automatic Flatpak fallback
+- Confirmation when quitting while a game is running
+
+### Fixed
+
+- Launched games now run in their own process group so closing the TUI or terminal does not kill them
+- Killing an instance before its Java process is detected now stops the launcher
+- Instance process matching no longer confuses `Foo` with `Foo2`; launch detection waits up to 3 minutes
+
 ## [0.3.0] - 2026-04-13
 
 ### Changed
