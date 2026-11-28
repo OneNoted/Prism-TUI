@@ -11,6 +11,8 @@ pub struct RunningInstance {
     pub launched_at: Instant,
     /// Launcher process handle (kept so we can still kill before the Java PID is found).
     pub child: Option<std::process::Child>,
+    /// The user asked to kill it; the entry stays until the process is really gone.
+    pub kill_requested: bool,
 }
 
 #[derive(Debug, Clone)]

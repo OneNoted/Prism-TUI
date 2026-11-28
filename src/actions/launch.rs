@@ -17,9 +17,48 @@ pub fn launch_args(instance_id: &str, account: Option<&str>, server: Option<&str
     args
 }
 
+/// Split a command line into words, honouring single and double quotes
+/// (and `\"` / `\\` inside double quotes). No shell is involved.
+pub fn split_command(input: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut started = false; // distinguishes an empty quoted word from no word
+    let mut quote: Option<char> = None;
+    let mut chars = input.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some('"') if c == '\\' => match chars.peek() {
+                Some(&next) if next == '"' || next == '\\' => {
+                    current.push(next);
+                    chars.next();
+                }
+                _ => current.push(c),
+            },
+            Some(_) => current.push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                started = true;
+            }
+            None if c.is_whitespace() => {
+                if started || !current.is_empty() {
+                    words.push(std::mem::take(&mut current));
+                    started = false;
+                }
+            }
+            None => current.push(c),
+        }
+    }
+    if started || !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
 fn spawn_with(command: &str, args: &[String]) -> std::io::Result<Child> {
-    let mut parts = command.split_whitespace();
-    let program = parts.next().unwrap_or("prismlauncher");
+    let mut parts = split_command(command).into_iter();
+    let program = parts.next().unwrap_or_else(|| "prismlauncher".to_string());
     let mut cmd = Command::new(program);
     cmd.args(parts).args(args);
 
@@ -72,6 +111,20 @@ pub fn launch_instance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_plain_and_quoted_commands() {
+        assert_eq!(
+            split_command("flatpak run org.prismlauncher.PrismLauncher"),
+            ["flatpak", "run", "org.prismlauncher.PrismLauncher"]
+        );
+        assert_eq!(
+            split_command(r#""/opt/Prism Launcher/prismlauncher" --dir '/a b'"#),
+            ["/opt/Prism Launcher/prismlauncher", "--dir", "/a b"]
+        );
+        assert_eq!(split_command(r#"a "b \"c\"" """#), ["a", r#"b "c""#, ""]);
+        assert!(split_command("   ").is_empty());
+    }
 
     #[test]
     fn args_minimal() {

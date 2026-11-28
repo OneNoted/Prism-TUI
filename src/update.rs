@@ -76,17 +76,26 @@ pub fn update(app: &mut App, msg: Message) {
         Message::KillInstance => {
             if let Some(instance) = app.selected_instance() {
                 let id = instance.id.clone();
-                if let Some(mut running) = app.running_instances.remove(&id) {
-                    if let Some(pid) = running.pid
-                        && let Some(process) = app.system.process(pid)
-                    {
-                        let killed = process.kill_with(sysinfo::Signal::Term).unwrap_or(false);
-                        if !killed {
-                            process.kill();
+                // The entry is kept until the process has really exited (polling
+                // removes it), so copy/delete/settings stay blocked during shutdown.
+                if let Some(running) = app.running_instances.get_mut(&id) {
+                    let second_press = running.kill_requested;
+                    running.kill_requested = true;
+                    if let Some(pid) = running.pid {
+                        if let Some(process) = app.system.process(pid) {
+                            // Ask nicely first; a second press force-kills.
+                            let termed = !second_press
+                                && process.kill_with(sysinfo::Signal::Term).unwrap_or(false);
+                            if !termed {
+                                process.kill();
+                            }
                         }
                     } else if let Some(child) = running.child.as_mut() {
                         // Java not detected yet: stop the launcher process instead.
                         let _ = child.kill();
+                    } else {
+                        // Nothing we can signal and nothing to wait for.
+                        app.running_instances.remove(&id);
                     }
                 }
             }
@@ -1209,6 +1218,7 @@ fn start_launch(app: &mut App, instance_id: String, server: Option<String>) {
                     pid: None,
                     launched_at: Instant::now(),
                     child: Some(child),
+                    kill_requested: false,
                 },
             );
             match app.app_config.launch_behavior {
@@ -1233,11 +1243,28 @@ fn cmd_references_path(cmd: &str, path: &str) -> bool {
 
 /// Poll running instances by scanning for Java processes matching instance paths.
 /// Updates PIDs for tracked instances and removes entries where the game has stopped.
-fn poll_running_instances(app: &mut App) {
+pub(crate) fn poll_running_instances(app: &mut App) {
     let found_pids = scan_java_processes(&mut app.system, &app.instances);
 
     let mut to_remove = Vec::new();
+    let mut failures = Vec::new();
     for (id, running) in app.running_instances.iter_mut() {
+        // Watch the launcher process too: if it dies unsuccessfully before the game
+        // appears, the launch failed. A clean exit may just be a hand-off to an
+        // already running PrismLauncher, so keep waiting for Java in that case.
+        if let Some(child) = running.child.as_mut()
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            running.child = None;
+            if !status.success() && running.pid.is_none() && !found_pids.contains_key(id.as_str()) {
+                if !running.kill_requested {
+                    failures.push(format!("Launch of {id} failed: launcher exited ({status})"));
+                }
+                to_remove.push(id.clone());
+                continue;
+            }
+        }
+
         if let Some(&pid) = found_pids.get(id.as_str()) {
             running.pid = Some(pid);
         } else if running.pid.is_some() {
@@ -1252,6 +1279,9 @@ fn poll_running_instances(app: &mut App) {
 
     for id in to_remove {
         app.running_instances.remove(&id);
+    }
+    if let Some(message) = failures.into_iter().next() {
+        app.set_error(message);
     }
 }
 

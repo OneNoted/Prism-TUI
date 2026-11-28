@@ -32,6 +32,7 @@ impl Terminal {
     /// Leave the alternate screen and raw mode so the shell is usable
     /// (used while a launched game runs in "hide" mode).
     pub fn suspend(&mut self) -> Result<()> {
+        self.terminal.show_cursor()?;
         restore_terminal()?;
         Ok(())
     }
