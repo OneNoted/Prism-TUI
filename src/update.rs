@@ -16,6 +16,7 @@ pub fn update(app: &mut App, msg: Message) {
         Message::Key(key) => handle_key(app, key.code, key.modifiers),
         Message::Mouse(mouse) => handle_mouse(app, mouse),
         Message::Tick => {
+            app.expire_error();
             if !app.running_instances.is_empty()
                 && app.last_process_scan.elapsed() >= Duration::from_secs(2)
             {

@@ -2,7 +2,7 @@ use crate::app::{App, ClickAction};
 use crate::theme::ui;
 use crate::view::centered_rect;
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 struct HelpEntry {
     key: &'static str,
@@ -228,8 +228,8 @@ pub fn render(app: &mut App, frame: &mut Frame, area: Rect) {
 
     let help = Paragraph::new(visible_lines)
         .block(
-            Block::default()
-                .borders(Borders::ALL)
+            Block::bordered()
+                .border_type(BorderType::Rounded)
                 .title(title)
                 .border_style(Style::default().fg(ui::HELP_BORDER)),
         )

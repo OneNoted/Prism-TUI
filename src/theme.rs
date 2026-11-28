@@ -78,9 +78,95 @@ pub mod ui {
     /// Debug log level
     pub const DEBUG: Color = colors::OVERLAY0;
 
+    /// Default panel borders
+    pub const BORDER: Color = colors::SURFACE2;
+
+    /// Selected row background
+    pub const SELECTION_BG: Color = colors::SURFACE0;
+
     /// Dialog borders
     pub const DIALOG_BORDER: Color = colors::YELLOW;
 
     /// Help dialog border
     pub const HELP_BORDER: Color = colors::MAUVE;
+}
+
+/// True if the terminal advertises 24-bit colour support.
+pub fn supports_truecolor() -> bool {
+    use std::sync::OnceLock;
+    static TRUECOLOR: OnceLock<bool> = OnceLock::new();
+    *TRUECOLOR.get_or_init(|| {
+        std::env::var("COLORTERM")
+            .map(|v| v.contains("truecolor") || v.contains("24bit"))
+            .unwrap_or(false)
+    })
+}
+
+/// Rewrite RGB cells to the nearest colour the terminal can show
+/// (256-colour palette, or the basic 16 if `TERM` has no 256color support).
+pub fn downgrade_buffer(buf: &mut ratatui::buffer::Buffer) {
+    let has_256 = std::env::var("TERM").is_ok_and(|t| t.contains("256"));
+    let map = |c: Color| match c {
+        Color::Rgb(r, g, b) if has_256 => Color::Indexed(rgb_to_256(r, g, b)),
+        Color::Rgb(r, g, b) => rgb_to_16(r, g, b),
+        other => other,
+    };
+    for cell in buf.content.iter_mut() {
+        cell.fg = map(cell.fg);
+        cell.bg = map(cell.bg);
+    }
+}
+
+fn rgb_to_256(r: u8, g: u8, b: u8) -> u8 {
+    // Greys use the 24-step ramp, everything else the 6x6x6 cube.
+    if r.abs_diff(g) < 8 && g.abs_diff(b) < 8 {
+        let avg = (r as u16 + g as u16 + b as u16) / 3;
+        return match avg {
+            0..=7 => 16,
+            248..=255 => 231,
+            _ => 232 + ((avg - 8) * 24 / 240) as u8,
+        };
+    }
+    let q = |v: u8| ((v as u16 * 5 + 127) / 255) as u8;
+    16 + 36 * q(r) + 6 * q(g) + q(b)
+}
+
+fn rgb_to_16(r: u8, g: u8, b: u8) -> Color {
+    const PALETTE: [(Color, [i32; 3]); 16] = [
+        (Color::Black, [0, 0, 0]),
+        (Color::Red, [170, 0, 0]),
+        (Color::Green, [0, 170, 0]),
+        (Color::Yellow, [170, 85, 0]),
+        (Color::Blue, [0, 0, 170]),
+        (Color::Magenta, [170, 0, 170]),
+        (Color::Cyan, [0, 170, 170]),
+        (Color::Gray, [170, 170, 170]),
+        (Color::DarkGray, [85, 85, 85]),
+        (Color::LightRed, [255, 85, 85]),
+        (Color::LightGreen, [85, 255, 85]),
+        (Color::LightYellow, [255, 255, 85]),
+        (Color::LightBlue, [85, 85, 255]),
+        (Color::LightMagenta, [255, 85, 255]),
+        (Color::LightCyan, [85, 255, 255]),
+        (Color::White, [255, 255, 255]),
+    ];
+    let target = [r as i32, g as i32, b as i32];
+    PALETTE
+        .iter()
+        .min_by_key(|(_, p)| (0..3).map(|i| (p[i] - target[i]).pow(2)).sum::<i32>())
+        .map(|(c, _)| *c)
+        .unwrap_or(Color::Reset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rgb_downgrade_basics() {
+        assert_eq!(rgb_to_256(255, 255, 255), 231);
+        assert_eq!(rgb_to_256(255, 0, 0), 196);
+        assert_eq!(rgb_to_16(0, 0, 0), Color::Black);
+        assert_eq!(rgb_to_16(250, 250, 250), Color::White);
+    }
 }

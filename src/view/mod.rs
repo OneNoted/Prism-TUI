@@ -10,7 +10,7 @@ use crate::message::Message;
 use crate::theme::ui;
 use ratatui::prelude::*;
 use ratatui::widgets::{
-    Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Tabs,
+    Block, BorderType, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Tabs,
 };
 
 pub(crate) const SELECTED_PREFIX: &str = " > ";
@@ -54,6 +54,10 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         let error = error.clone();
         render_error(&error, app, frame, area);
     }
+
+    if !crate::theme::supports_truecolor() {
+        crate::theme::downgrade_buffer(frame.buffer_mut());
+    }
 }
 
 fn render_tab_bar(app: &mut App, frame: &mut Frame, area: Rect) {
@@ -74,23 +78,41 @@ fn render_tab_bar(app: &mut App, frame: &mut Frame, area: Rect) {
     frame.render_widget(tabs, area);
 
     // Register click regions for each tab
-    // Tabs widget renders: " Title0 | Title1 | Title2 | Title3 "
-    // Each title is preceded by a space and followed by divider " | " (3 chars), except the last
-    let mut x = area.x + 1; // initial padding
-    for (i, title) in titles.iter().enumerate() {
-        let title_width = title.len() as u16;
-        let region = Rect {
-            x,
-            y: area.y,
-            width: title_width,
-            height: 1,
-        };
-        app.register_click(region, ClickAction::SwitchTab(i));
-        x += title_width;
-        if i < titles.len() - 1 {
-            x += 3; // " | " divider
-        }
+    for (i, rect) in tab_rects(&titles, area).into_iter().enumerate() {
+        app.register_click(rect, ClickAction::SwitchTab(i));
     }
+}
+
+/// Where each tab title is drawn by `Tabs`: every title gets one column of
+/// padding on each side, with the divider between neighbouring tabs.
+fn tab_rects(titles: &[&str], area: Rect) -> Vec<Rect> {
+    const PADDING: u16 = 1;
+    const DIVIDER: u16 = 3; // " | "
+    let mut x = area.x;
+    titles
+        .iter()
+        .map(|title| {
+            let width = Line::from(*title).width() as u16;
+            let rect = Rect {
+                x: x + PADDING,
+                y: area.y,
+                width,
+                height: 1,
+            };
+            x += PADDING + width + PADDING + DIVIDER;
+            rect
+        })
+        .collect()
+}
+
+/// A braille spinner frame derived from wall-clock time (the event loop redraws every tick).
+pub(crate) fn spinner_frame() -> char {
+    const FRAMES: [char; 8] = ['⠋', '⠙', '⠸', '⠴', '⠦', '⠇', '⠏', '⠋'];
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    FRAMES[(ms / 100) as usize % FRAMES.len()]
 }
 
 fn render_input_dialog(app: &mut App, frame: &mut Frame, area: Rect) {
@@ -122,8 +144,8 @@ fn render_input_dialog(app: &mut App, frame: &mut Frame, area: Rect) {
 
     let dialog = Paragraph::new(content)
         .block(
-            Block::default()
-                .borders(Borders::ALL)
+            Block::bordered()
+                .border_type(BorderType::Rounded)
                 .title(title)
                 .border_style(Style::default().fg(ui::DIALOG_BORDER)),
         )
@@ -151,8 +173,8 @@ fn render_error(error: &str, app: &mut App, frame: &mut Frame, area: Rect) {
 
     let error_widget = Paragraph::new(error)
         .block(
-            Block::default()
-                .borders(Borders::ALL)
+            Block::bordered()
+                .border_type(BorderType::Rounded)
                 .title("Error")
                 .border_style(Style::default().fg(ui::ERROR)),
         )
@@ -171,11 +193,29 @@ pub(super) fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
 }
 
 pub(crate) fn truncate(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
+    if s.chars().count() <= max_len {
         s.to_string()
     } else {
-        format!("{}...", &s[..max_len.saturating_sub(3)])
+        let kept: String = s.chars().take(max_len.saturating_sub(1)).collect();
+        format!("{}…", kept)
     }
+}
+
+/// First visible row, given the previous one. The viewport only moves when the
+/// selection leaves it, so rows under the mouse stay put between the two clicks
+/// of a double-click.
+pub(crate) fn scroll_offset(prev: usize, selected: usize, total: usize, visible: usize) -> usize {
+    if total <= visible {
+        return 0;
+    }
+    let max = total - visible;
+    let mut offset = prev.min(max);
+    if selected < offset {
+        offset = selected;
+    } else if selected >= offset + visible {
+        offset = selected + 1 - visible;
+    }
+    offset.min(max)
 }
 
 pub(crate) fn render_scrollbar(
@@ -242,7 +282,56 @@ pub(crate) fn render_footer_bar(
         inner_x += total_len;
     }
 
-    let footer = Paragraph::new(Line::from(spans)).block(Block::default().borders(Borders::ALL));
+    let footer = Paragraph::new(Line::from(spans)).block(
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(ui::BORDER)),
+    );
 
     frame.render_widget(footer, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_rects_match_rendered_tabs() {
+        use ratatui::backend::TestBackend;
+        use ratatui::widgets::Tabs;
+
+        let titles = ["Instances", "Accounts", "Servers", "Logs"];
+        let area = Rect::new(0, 0, 60, 1);
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(60, 1)).unwrap();
+        terminal
+            .draw(|f| f.render_widget(Tabs::new(titles.to_vec()).divider(" | "), area))
+            .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        for (title, rect) in titles.iter().zip(tab_rects(&titles, area)) {
+            let drawn: String = (rect.x..rect.x + rect.width)
+                .map(|x| buf[(x, 0)].symbol().to_string())
+                .collect();
+            assert_eq!(&drawn, title);
+        }
+    }
+
+    #[test]
+    fn truncate_is_char_safe() {
+        assert_eq!(truncate("héllo wörld", 6), "héllo…");
+        assert_eq!(truncate("short", 10), "short");
+    }
+
+    #[test]
+    fn scroll_offset_keeps_selection_visible() {
+        assert_eq!(scroll_offset(0, 0, 5, 10), 0);
+        // jumping far ahead scrolls just enough to show the selection at the bottom
+        assert_eq!(scroll_offset(0, 50, 100, 10), 41);
+        assert_eq!(scroll_offset(0, 99, 100, 10), 90);
+        // selection inside the viewport leaves it alone
+        assert_eq!(scroll_offset(20, 27, 100, 10), 20);
+        // moving above the viewport scrolls up to the selection
+        assert_eq!(scroll_offset(20, 15, 100, 10), 15);
+        // list shrank: offset is clamped
+        assert_eq!(scroll_offset(90, 3, 12, 10), 2);
+    }
 }
