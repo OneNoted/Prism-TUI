@@ -39,6 +39,11 @@ async fn main() -> Result<()> {
     while app.running {
         terminal.draw(|frame| view::render(&mut app, frame))?;
 
+        if let Some(id) = app.hide_request.take() {
+            hide_until_exit(&mut app, &mut terminal, &mut events, &id)?;
+            continue;
+        }
+
         if let Some(event) = events.next().await {
             let msg = match event {
                 Event::Key(key) => Message::Key(key),
@@ -50,5 +55,28 @@ async fn main() -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+/// "Hide" launch behavior: give the terminal back while the game runs, then
+/// restore the TUI once the game has exited.
+///
+/// The launcher process is not a reliable signal (it may hand off to an already
+/// running PrismLauncher and exit, or stay open after the game closes), so this
+/// polls for the game's Java process like the normal running-state tracking does.
+fn hide_until_exit(
+    app: &mut App,
+    terminal: &mut Terminal,
+    events: &mut EventStream,
+    instance_id: &str,
+) -> Result<()> {
+    terminal.suspend()?;
+    println!("Launched {instance_id}; prism-tui will return when the game exits.");
+    while app.running_instances.contains_key(instance_id) {
+        std::thread::sleep(Duration::from_secs(1));
+        update::poll_running_instances(app);
+    }
+    terminal.resume()?;
+    events.drain();
     Ok(())
 }

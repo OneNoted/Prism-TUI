@@ -1,6 +1,6 @@
 use crate::actions::{launch_instance, open_folder, open_in_editor};
 use crate::app::{App, ClickAction, InputMode, LogLevel, LogSource, RunningInstance, Screen};
-use crate::data::{Instance, Server, load_log_content, load_log_entries};
+use crate::data::{Instance, LaunchBehavior, Server, load_log_content, load_log_entries};
 use crate::message::Message;
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 use std::collections::HashMap;
@@ -50,42 +50,52 @@ pub fn update(app: &mut App, msg: Message) {
         Message::LaunchInstance => {
             if let Some(instance) = app.selected_instance() {
                 let instance_id = instance.id.clone();
-                if app.is_instance_running(&instance_id) {
-                    app.set_error("Instance is already running".into());
-                    return;
-                }
                 let server = instance
                     .server_join
                     .as_ref()
                     .filter(|sj| sj.enabled)
                     .map(|sj| sj.address.clone());
-                let account = app.active_account.as_ref().map(|a| a.username.clone());
-
-                if let Err(e) = launch_instance(&instance_id, account.as_deref(), server.as_deref())
-                {
-                    app.set_error(format!("Launch failed: {}", e));
-                } else {
-                    app.running_instances.insert(
-                        instance_id,
-                        RunningInstance {
-                            pid: None,
-                            launched_at: Instant::now(),
-                        },
-                    );
-                }
+                start_launch(app, instance_id, server);
             }
+        }
+
+        Message::CycleLaunchBehavior => {
+            app.app_config.launch_behavior = app.app_config.launch_behavior.next();
+            app.save_config();
+            app.set_error(format!(
+                "Launch behavior: {}",
+                app.app_config.launch_behavior.label()
+            ));
+        }
+
+        Message::ConfirmQuit => {
+            app.input_mode = InputMode::Normal;
+            app.running = false;
         }
 
         Message::KillInstance => {
             if let Some(instance) = app.selected_instance() {
                 let id = instance.id.clone();
-                if let Some(running) = app.running_instances.remove(&id)
-                    && let Some(pid) = running.pid
-                    && let Some(process) = app.system.process(pid)
-                {
-                    let killed = process.kill_with(sysinfo::Signal::Term).unwrap_or(false);
-                    if !killed {
-                        process.kill();
+                // The entry is kept until the process has really exited (polling
+                // removes it), so copy/delete/settings stay blocked during shutdown.
+                if let Some(running) = app.running_instances.get_mut(&id) {
+                    let second_press = running.kill_requested;
+                    running.kill_requested = true;
+                    if let Some(pid) = running.pid {
+                        if let Some(process) = app.system.process(pid) {
+                            // Ask nicely first; a second press force-kills.
+                            let termed = !second_press
+                                && process.kill_with(sysinfo::Signal::Term).unwrap_or(false);
+                            if !termed {
+                                process.kill();
+                            }
+                        }
+                    } else if let Some(child) = running.child.as_mut() {
+                        // Java not detected yet: stop the launcher process instead.
+                        let _ = child.kill();
+                    } else {
+                        // Nothing we can signal and nothing to wait for.
+                        app.running_instances.remove(&id);
                     }
                 }
             }
@@ -186,26 +196,8 @@ pub fn update(app: &mut App, msg: Message) {
             if let (Some(instance), Some(server)) = (app.selected_instance(), app.selected_server())
             {
                 let instance_id = instance.id.clone();
-                if app.is_instance_running(&instance_id) {
-                    app.set_error("Instance is already running".into());
-                    return;
-                }
                 let server_addr = server.ip.clone();
-                let account = app.active_account.as_ref().map(|a| a.username.clone());
-
-                if let Err(e) =
-                    launch_instance(&instance_id, account.as_deref(), Some(&server_addr))
-                {
-                    app.set_error(format!("Launch failed: {}", e));
-                } else {
-                    app.running_instances.insert(
-                        instance_id,
-                        RunningInstance {
-                            pid: None,
-                            launched_at: Instant::now(),
-                        },
-                    );
-                }
+                start_launch(app, instance_id, Some(server_addr));
             }
         }
 
@@ -540,7 +532,12 @@ pub fn update(app: &mut App, msg: Message) {
         }
 
         Message::Quit => {
-            app.running = false;
+            if app.running_instances.is_empty() {
+                app.running = false;
+            } else {
+                // The game keeps running after the TUI exits; make that explicit.
+                app.input_mode = InputMode::ConfirmQuit;
+            }
         }
     }
 }
@@ -567,6 +564,13 @@ fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     update(app, Message::ConfirmDeleteServer);
                 }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    update(app, Message::InputCancel);
+                }
+                _ => {}
+            },
+            InputMode::ConfirmQuit => match code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => update(app, Message::ConfirmQuit),
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                     update(app, Message::InputCancel);
                 }
@@ -904,6 +908,9 @@ fn handle_instances_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         KeyCode::Char('x') => {
             update(app, Message::KillInstance);
         }
+        KeyCode::Char('B') => {
+            update(app, Message::CycleLaunchBehavior);
+        }
         KeyCode::Char('L') => {
             update(app, Message::OpenInstanceLogs);
         }
@@ -1186,19 +1193,84 @@ fn validate_server_address(address: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// How long to wait for a launched instance's Java process to show up
+/// (first launches can spend a while downloading assets/modpacks).
+const LAUNCH_DETECT_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Launch an instance, honoring the configured launch behavior.
+fn start_launch(app: &mut App, instance_id: String, server: Option<String>) {
+    if app.is_instance_running(&instance_id) {
+        app.set_error("Instance is already running".into());
+        return;
+    }
+    let account = app.active_account.as_ref().map(|a| a.username.clone());
+    match launch_instance(
+        app.app_config.prismlauncher_command.as_deref(),
+        &instance_id,
+        account.as_deref(),
+        server.as_deref(),
+    ) {
+        Err(e) => app.set_error(format!("Launch failed: {}", e)),
+        Ok(child) => {
+            app.running_instances.insert(
+                instance_id.clone(),
+                RunningInstance {
+                    pid: None,
+                    launched_at: Instant::now(),
+                    child: Some(child),
+                    kill_requested: false,
+                },
+            );
+            match app.app_config.launch_behavior {
+                LaunchBehavior::Keep => {}
+                LaunchBehavior::Close => app.running = false,
+                LaunchBehavior::Hide => app.hide_request = Some(instance_id),
+            }
+        }
+    }
+}
+
+/// True if `cmd` contains `path` as a whole path component, so that an
+/// instance at `.../Foo` does not match a process running `.../Foo2`.
+fn cmd_references_path(cmd: &str, path: &str) -> bool {
+    cmd.match_indices(path).any(|(i, _)| {
+        cmd[i + path.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| c == '/' || c == '\\' || c.is_whitespace() || c == ':' || c == '"')
+    })
+}
+
 /// Poll running instances by scanning for Java processes matching instance paths.
 /// Updates PIDs for tracked instances and removes entries where the game has stopped.
-fn poll_running_instances(app: &mut App) {
+pub(crate) fn poll_running_instances(app: &mut App) {
     let found_pids = scan_java_processes(&mut app.system, &app.instances);
 
     let mut to_remove = Vec::new();
+    let mut failures = Vec::new();
     for (id, running) in app.running_instances.iter_mut() {
+        // Watch the launcher process too: if it dies unsuccessfully before the game
+        // appears, the launch failed. A clean exit may just be a hand-off to an
+        // already running PrismLauncher, so keep waiting for Java in that case.
+        if let Some(child) = running.child.as_mut()
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            running.child = None;
+            if !status.success() && running.pid.is_none() && !found_pids.contains_key(id.as_str()) {
+                if !running.kill_requested {
+                    failures.push(format!("Launch of {id} failed: launcher exited ({status})"));
+                }
+                to_remove.push(id.clone());
+                continue;
+            }
+        }
+
         if let Some(&pid) = found_pids.get(id.as_str()) {
             running.pid = Some(pid);
         } else if running.pid.is_some() {
             // Had a PID but Java process is gone — game exited
             to_remove.push(id.clone());
-        } else if running.launched_at.elapsed() > Duration::from_secs(30) {
+        } else if running.launched_at.elapsed() > LAUNCH_DETECT_TIMEOUT {
             // Never found a Java process and it's been too long — give up
             to_remove.push(id.clone());
         }
@@ -1207,6 +1279,9 @@ fn poll_running_instances(app: &mut App) {
 
     for id in to_remove {
         app.running_instances.remove(&id);
+    }
+    if let Some(message) = failures.into_iter().next() {
+        app.set_error(message);
     }
 }
 
@@ -1244,7 +1319,7 @@ fn scan_java_processes(
 
         for inst in instances {
             let inst_path = inst.path.to_string_lossy();
-            if full_cmd.contains(&*inst_path) {
+            if cmd_references_path(&full_cmd, &inst_path) {
                 result.insert(inst.id.clone(), *pid);
                 break;
             }
@@ -1257,6 +1332,13 @@ fn scan_java_processes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_match_requires_component_boundary() {
+        assert!(cmd_references_path("java -Dx=/i/Foo/mods -jar a", "/i/Foo"));
+        assert!(cmd_references_path("java /i/Foo", "/i/Foo"));
+        assert!(!cmd_references_path("java -Dx=/i/Foo2/mods", "/i/Foo"));
+    }
 
     #[test]
     fn test_validate_server_address_valid() {

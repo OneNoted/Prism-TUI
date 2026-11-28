@@ -3,6 +3,38 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+/// What the TUI does after launching an instance (like Prism's
+/// "launcher visibility" setting).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LaunchBehavior {
+    /// Stay open and keep running alongside the game.
+    #[default]
+    Keep,
+    /// Leave the alternate screen while the game runs, then restore the TUI.
+    Hide,
+    /// Exit the TUI after the game has been launched.
+    Close,
+}
+
+impl LaunchBehavior {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Keep => Self::Hide,
+            Self::Hide => Self::Close,
+            Self::Close => Self::Keep,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Keep => "keep open",
+            Self::Hide => "hide while running",
+            Self::Close => "close on launch",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default = "default_sort")]
@@ -13,6 +45,12 @@ pub struct AppConfig {
     pub data_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instances_dir: Option<String>,
+    #[serde(default)]
+    pub launch_behavior: LaunchBehavior,
+    /// Command used to start PrismLauncher (e.g. "flatpak run org.prismlauncher.PrismLauncher").
+    /// Defaults to `prismlauncher`, falling back to the Flatpak if not found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prismlauncher_command: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -30,6 +68,8 @@ impl Default for AppConfig {
             sort_ascending: true,
             data_dir: None,
             instances_dir: None,
+            launch_behavior: LaunchBehavior::default(),
+            prismlauncher_command: None,
         }
     }
 }

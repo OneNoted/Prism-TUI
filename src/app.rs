@@ -9,6 +9,10 @@ use std::time::Instant;
 pub struct RunningInstance {
     pub pid: Option<sysinfo::Pid>,
     pub launched_at: Instant,
+    /// Launcher process handle (kept so we can still kill before the Java PID is found).
+    pub child: Option<std::process::Child>,
+    /// The user asked to kill it; the entry stays until the process is really gone.
+    pub kill_requested: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +70,7 @@ pub enum InputMode {
     EditServerName,
     EditServerAddress,
     ConfirmDelete,
+    ConfirmQuit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,6 +205,9 @@ pub struct App {
     pub running_instances: HashMap<String, RunningInstance>,
     pub last_process_scan: Instant,
     pub system: sysinfo::System,
+    /// Set when launching in "hide" mode: the main loop suspends the TUI until
+    /// the launched instance exits.
+    pub hide_request: Option<String>,
 }
 
 impl App {
@@ -251,6 +259,7 @@ impl App {
             log_search_current: 0,
             log_level_filter: HashSet::new(),
             app_config,
+            hide_request: None,
             help_scroll_offset: 0,
             selected_group_index: 0,
             click_regions: Vec::new(),
