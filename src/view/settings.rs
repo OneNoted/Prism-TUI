@@ -72,9 +72,25 @@ fn render_settings(app: &mut App, frame: &mut Frame, area: Rect) {
         ))));
     }
 
-    // Keep the selected row in view.
+    // Keep the selected row in view without moving the viewport otherwise, so
+    // the row under the mouse is the same for both clicks of a double-click.
     let selected_line = setting_line.get(app.selected_setting).copied().unwrap_or(0);
-    let offset = (selected_line + 1).saturating_sub(inner_height);
+    let has_heading = SETTINGS
+        .get(app.selected_setting)
+        .is_some_and(|d| d.section.is_some());
+    let top_line = if has_heading {
+        selected_line.saturating_sub(1)
+    } else {
+        selected_line
+    };
+    let offset = stable_offset(
+        app.settings_offset,
+        top_line,
+        selected_line,
+        lines.len(),
+        inner_height,
+    );
+    app.settings_offset = offset;
 
     // Click regions for visible setting rows.
     for (i, &line) in setting_line.iter().enumerate() {
@@ -97,4 +113,38 @@ fn render_settings(app: &mut App, frame: &mut Frame, area: Rect) {
             .title(format!("Settings: {name}")),
     );
     frame.render_widget(list, area);
+}
+
+/// Viewport start that keeps `top..=bottom` visible, moving as little as possible.
+fn stable_offset(prev: usize, top: usize, bottom: usize, total: usize, height: usize) -> usize {
+    let max = total.saturating_sub(height);
+    let mut offset = prev.min(max);
+    if top < offset {
+        offset = top;
+    } else if bottom >= offset + height {
+        offset = bottom + 1 - height;
+    }
+    offset.min(max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewport_only_moves_when_selection_leaves_it() {
+        assert_eq!(stable_offset(0, 3, 3, 30, 10), 0);
+        assert_eq!(stable_offset(5, 8, 8, 30, 10), 5);
+        assert_eq!(stable_offset(5, 2, 2, 30, 10), 2);
+        assert_eq!(stable_offset(5, 20, 20, 30, 10), 11);
+        assert_eq!(stable_offset(25, 3, 3, 12, 10), 2);
+    }
+
+    #[test]
+    fn long_unicode_values_truncate_safely() {
+        let value = format!("-Dname={}é{}", "a".repeat(35), "b".repeat(4));
+        let out = truncate(&value, 46);
+        assert!(out.chars().count() <= 46);
+        assert_eq!(truncate("héllo wörld", 6), "héllo…");
+    }
 }

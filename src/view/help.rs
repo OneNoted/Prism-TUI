@@ -56,7 +56,7 @@ const INSTANCE_KEYS: &[HelpEntry] = &[
     },
     HelpEntry {
         key: "e",
-        description: "Instance settings (Java, memory, JVM args, commands, window)",
+        description: "Instance settings",
     },
     HelpEntry {
         key: "r / c / m / d",

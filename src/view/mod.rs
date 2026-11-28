@@ -184,10 +184,11 @@ pub(super) fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
 }
 
 pub(crate) fn truncate(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
+    if s.chars().count() <= max_len {
         s.to_string()
     } else {
-        format!("{}...", &s[..max_len.saturating_sub(3)])
+        let kept: String = s.chars().take(max_len.saturating_sub(1)).collect();
+        format!("{}…", kept)
     }
 }
 

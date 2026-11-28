@@ -1,6 +1,6 @@
 use crate::actions::{instance_ops, launch_instance, open_folder, open_in_editor};
 use crate::app::{App, ClickAction, InputMode, LogLevel, LogSource, RunningInstance, Screen};
-use crate::data::settings::{SETTINGS, SettingKind, parse_number};
+use crate::data::settings::{SETTINGS, SettingDef, SettingKind, parse_number};
 use crate::data::{Instance, LaunchBehavior, Server, load_log_content, load_log_entries};
 use crate::message::Message;
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
@@ -1320,7 +1320,7 @@ fn activate_setting(app: &mut App) {
     match def.kind {
         SettingKind::Toggle => {
             let on = app.settings_values.get(def.key).map(String::as_str) == Some("true");
-            save_setting(app, def.key, if on { "false" } else { "true" });
+            save_setting(app, def, Some(if on { "false" } else { "true" }));
         }
         SettingKind::Text | SettingKind::Number => {
             app.input_buffer = app
@@ -1347,22 +1347,32 @@ fn confirm_setting_input(app: &mut App) {
     }
     app.input_buffer.clear();
     app.input_mode = InputMode::Normal;
-    save_setting(app, def.key, &text);
-    // A value only applies while its group's override is on, so turn it on.
-    if !text.is_empty()
-        && let Some(gate) = def.gate
-        && app.settings_values.get(gate).map(String::as_str) != Some("true")
-    {
-        save_setting(app, gate, "true");
-    }
+    // Empty input resets the setting: Prism treats a missing key as "use the default".
+    save_setting(app, def, (!text.is_empty()).then_some(text.as_str()));
 }
 
-/// Write one setting to the selected instance's `instance.cfg` and refresh the view.
-fn save_setting(app: &mut App, key: &str, value: &str) {
+/// Write one setting (or remove it with `None`) to the selected instance's
+/// `instance.cfg` and refresh the view.
+///
+/// A value only applies while its group's override is on, so changing a gated
+/// setting also enables the override, in the same atomic write.
+fn save_setting(app: &mut App, def: &SettingDef, value: Option<&str>) {
     let Some(instance) = app.selected_instance().cloned() else {
         return;
     };
-    match instance_ops::update_instance_cfg(&instance.path, &[(key, value)]) {
+    let mut set: Vec<(&str, &str)> = Vec::new();
+    let mut remove: Vec<&str> = Vec::new();
+    match value {
+        Some(v) => set.push((def.key, v)),
+        None => remove.push(def.key),
+    }
+    if let Some(gate) = def.gate
+        && value.is_some()
+        && app.settings_values.get(gate).map(String::as_str) != Some("true")
+    {
+        set.push((gate, "true"));
+    }
+    match instance_ops::update_instance_cfg_with(&instance.path, &set, &remove) {
         Ok(()) => {
             app.load_instance_settings();
         }

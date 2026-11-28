@@ -220,6 +220,8 @@ pub struct App {
     /// Raw `[General]` values of the instance whose settings are open.
     pub settings_values: HashMap<String, String>,
     pub selected_setting: usize,
+    /// First visible display line of the settings list (kept between frames).
+    pub settings_offset: usize,
 }
 
 impl App {
@@ -275,6 +277,7 @@ impl App {
             hide_request: None,
             settings_values: HashMap::new(),
             selected_setting: 0,
+            settings_offset: 0,
             help_scroll_offset: 0,
             selected_group_index: 0,
             click_regions: Vec::new(),

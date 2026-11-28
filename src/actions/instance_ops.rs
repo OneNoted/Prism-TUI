@@ -538,7 +538,7 @@ pub fn read_cfg_values(content: &str, section: &str) -> std::collections::HashMa
         if t.starts_with('[') && t.ends_with(']') {
             in_section = t == header;
         } else if in_section && let Some((k, v)) = t.split_once('=') {
-            out.insert(k.trim().to_string(), v.to_string());
+            out.insert(k.trim().to_string(), decode_ini_value(v));
         }
     }
     out
@@ -547,6 +547,16 @@ pub fn read_cfg_values(content: &str, section: &str) -> std::collections::HashMa
 #[cfg(test)]
 mod read_tests {
     use super::*;
+
+    #[test]
+    fn reads_decode_prism_escapes() {
+        let m = read_cfg_values(
+            "[General]\nJavaPath=C:\\\\Java\\\\javaw.exe\nX=\"a,b\"\n",
+            "General",
+        );
+        assert_eq!(m["JavaPath"], r"C:\Java\javaw.exe");
+        assert_eq!(m["X"], "a,b");
+    }
 
     #[test]
     fn reads_only_requested_section_with_case() {
